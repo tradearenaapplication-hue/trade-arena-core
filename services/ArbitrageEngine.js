@@ -10,19 +10,33 @@ const { ethers } = require('ethers');
 const tokenManager = require('./TokenManager');
 const flashloanService = require('./flashloanExecutionService');
 
-const mmPath = process.env.MM_PATH || 'mm';
-
 class ArbitrageEngine {
     constructor() {
         this.isRunning = false;
         this.scanInterval = 15000; // 15 seconds
         this.minProfitUsd = 0.50; // Minimum profit to trigger trade
         this.tradeSizeUsd = 10;   // Default trade size in USDC
+        // Phase 8: ONE size for the quote and the flash. Previously the
+        // quote was for 0.001 of the token while the flash was 0.01 (10x),
+        // so profitUsd (measured at 0.001) was passed as the gross profit
+        // of a 0.01 flash and the premium was fudged with a *10. Quoting
+        // at the flash size makes the profit, the premium and the flash all
+        // refer to the same trade.
+        this.quoteSize = '0.01';
+    }
+
+    // Phase 8: resolve the wallet binary per call so tests can point it at
+    // a fake via MM_CLI_PATH (the override the flashloan service and the
+    // on-chain engine already honour). MM_PATH is the older name, kept as
+    // a fallback. The old module-level `mmPath` was evaluated once at
+    // require time and could not be redirected.
+    resolveMmBinary() {
+        return process.env.MM_CLI_PATH || process.env.MM_PATH || 'mm';
     }
 
     async runMM(cmd) {
         try {
-            const fullCmd = `${mmPath} ${cmd} --json`;
+            const fullCmd = `${this.resolveMmBinary()} ${cmd} --json`;
 
             const { stdout } = await execPromise(fullCmd, { 
                 env: { ...process.env },
@@ -87,7 +101,7 @@ class ArbitrageEngine {
                 if (tokenA === tokenB) continue;
 
                 // Check A -> B
-                const quote = await this.runMM(`swap quote --from ${tokenA} --to ${tokenB} --amount 0.001 --from-chain-id 8453`);
+                const quote = await this.runMM(`swap quote --from ${tokenA} --to ${tokenB} --amount ${this.quoteSize} --from-chain-id 8453`);
                 if (quote && quote.ok) {
                     const priceImpact = parseFloat(quote.data.quote.priceData.priceImpact);
                     const profitUsd = parseFloat(quote.data.quote.priceData.totalToAmountUsd) - parseFloat(quote.data.quote.priceData.totalFromAmountUsd);
@@ -100,10 +114,35 @@ class ArbitrageEngine {
                             chainId: 8453,
                             assetIn: tokenManager.resolveToken(tokenA)?.address,
                             assetOut: tokenManager.resolveToken(tokenB)?.address,
-                            flashAmount: ethers.parseUnits('0.01', tokenManager.resolveToken(tokenA)?.decimals || 18).toString(),
+                            // Phase 2: the symbols the flashloan service
+                            // uses to read live orderbook depth for the
+                            // flashed asset before the risk gate runs.
+                            tokenIn: tokenA,
+                            tokenOut: tokenB,
+                            flashAmount: ethers.parseUnits(this.quoteSize, tokenManager.resolveToken(tokenA)?.decimals || 18).toString(),
                             dexRoute: [tokenManager.resolveToken(tokenA)?.address, tokenManager.resolveToken(tokenB)?.address],
                             expectedProfitUsd: profitUsd,
                             estimatedGasUsd: 1.5, // Estimated gas for Base
+                            // Phase 7: the cost components the risk gate
+                            // needs to approve a flashloan trade. The premium
+                            // is Aave v3's 0.09% on the flashed amount.
+                            // Phase 8: the quote is now taken at the flash
+                            // size (this.quoteSize), so the premium is
+                            // computed on the from-leg value with no 10x
+                            // fudge — the old code quoted 0.001, flashed
+                            // 0.01, and multiplied the premium by 10 to
+                            // compensate, while passing the 0.001-sized
+                            // profit as the gross profit of the 0.01 flash.
+                            // The quote is a live mm price, not a full
+                            // simulation, so the source is 'mm-quote';
+                            // slippage is not measured by the quote path, so
+                            // it is left undefined and the gate flags it
+                            // rather than vetoing.
+                            grossProfitUsd: profitUsd,
+                            premiumUsd: (parseFloat(quote.data.quote.priceData.totalFromAmountUsd) || 0) * 0.0009,
+                            slippageUsd: undefined,
+                            simulatedAt: Date.now(),
+                            simulationSource: 'mm-quote',
                         };
 
                         const auditLog = (event, data) => {
@@ -125,12 +164,23 @@ class ArbitrageEngine {
     }
 
     async executeArbitrage(from, to, amount) {
+        // Phase 8: this is a live-swap path (--yes executes). It is dead
+        // code today (no callers), and it must never run unless live
+        // execution is explicitly enabled — the same flag the flashloan
+        // service honours. Without the gate, any future caller could
+        // submit a real swap by accident.
+        if (process.env.ENABLE_LIVE_EXECUTION !== 'true') {
+            console.log('[ArbitrageEngine] Live execution is disabled; refusing to execute arbitrage.');
+            return { executed: false, reason: 'LIVE_EXECUTION_DISABLED' };
+        }
         console.log(`[ArbitrageEngine] EXECUTING ARBITRAGE: ${from} -> ${to} (${amount})`);
         const result = await this.runMM(`swap quote --from ${from} --to ${to} --amount ${amount} --from-chain-id 8453 --yes`);
         if (result && result.ok) {
             console.log(`[ArbitrageEngine] SUCCESS: Tx Hash ${result.data.transaction.hash}`);
+            return { executed: true, result };
         } else {
             console.error('[ArbitrageEngine] EXECUTION FAILED');
+            return { executed: false, reason: 'MM_FAILED', result };
         }
     }
 }

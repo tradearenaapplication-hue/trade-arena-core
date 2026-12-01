@@ -157,42 +157,35 @@ const RegimeStrategyLab = (() => {
   // is entered at i+1's open. Smoothing one bar the wrong way is the single
   // most common way a backtest manufactures a fake edge.
 
-  function smaSeries(values, period) {
-    const out = new Array(values.length).fill(null);
-    let sum = 0;
-    for (let i = 0; i < values.length; i++) {
-      sum += values[i];
-      if (i >= period) sum -= values[i - period];
-      if (i >= period - 1) out[i] = sum / period;
+  // ── INDICATORS + REGIME SERIES — DELEGATED (Phase 3) ─────────────────
+  //
+  // The SMA/RSI/ATR series and the per-bar regime labels used to be computed
+  // here, duplicated from crucible-test.js — with a DIFFERENT ATR (this
+  // file's atrPercentSeries used Wilder smoothing, the canonical classifier
+  // uses a windowed average, so the lab and the panel could disagree on
+  // ATR% > 5). They now live in exactly one place: services/RegimeService.js.
+  // The lab's strategies, backtest engine and search are unchanged; only the
+  // inputs they read come from the canonical implementation now. Note the ATR
+  // definition change: regime labels and volTargetTrend's ATR band now use
+  // the windowed ATR the suite pins (see the ATR regression guard in
+  // tests.js), not the Wilder series below.
+  const RegimeServiceForLab = (function () {
+    if (typeof require === 'function') {
+      try { return require('./services/RegimeService.js'); } catch (_) { /* fall through */ }
     }
-    return out;
-  }
+    if (typeof globalThis !== 'undefined' && globalThis.RegimeService) return globalThis.RegimeService;
+    throw new Error('regime-strategy-lab.js: RegimeService not available — load services/RegimeService.js first');
+  })();
+  const smaSeries = RegimeServiceForLab.smaSeries;
+  const rsiSeries = RegimeServiceForLab.rsiSeries;
+  const atrPercentSeries = RegimeServiceForLab.atrPercentSeries;
+  const regimeSeries = RegimeServiceForLab.classifySeries;
 
-  /** Wilder's RSI, computed causally into a series. */
-  function rsiSeries(values, period = 14) {
-    const out = new Array(values.length).fill(null);
-    if (values.length <= period) return out;
-
-    let gains = 0;
-    let losses = 0;
-    for (let i = 1; i <= period; i++) {
-      const ch = values[i] - values[i - 1];
-      if (ch > 0) gains += ch;
-      else losses -= ch;
-    }
-    let avgGain = gains / period;
-    let avgLoss = losses / period;
-    out[period] = avgLoss === 0 ? (avgGain === 0 ? 50 : 100) : 100 - 100 / (1 + avgGain / avgLoss);
-
-    for (let i = period + 1; i < values.length; i++) {
-      const ch = values[i] - values[i - 1];
-      avgGain = (avgGain * (period - 1) + (ch > 0 ? ch : 0)) / period;
-      avgLoss = (avgLoss * (period - 1) + (ch < 0 ? -ch : 0)) / period;
-      out[i] = avgLoss === 0 ? (avgGain === 0 ? 50 : 100) : 100 - 100 / (1 + avgGain / avgLoss);
-    }
-    return out;
-  }
-
+  // Legacy Wilder-smoothed ATR series (price units). No longer used anywhere
+  // inside the lab — kept only because it is part of the module's exports.
+  // Do not use it for new code: the canonical ATR is the windowed average
+  // in RegimeService (atrPercentSeries), which is what regimeSeries and the
+  // strategy inputs now read.
   /** True range per bar, and ATR as a causal series. */
   function atrSeries(high, low, close, period = 14) {
     const tr = new Array(close.length).fill(null);
@@ -211,40 +204,6 @@ const RegimeStrategyLab = (() => {
       out[i] = (out[i - 1] * (period - 1) + tr[i]) / period;
     }
     return out;
-  }
-
-  /** Causal ATR as a percentage of price. */
-  function atrPercentSeries(high, low, close, period = 14) {
-    const atr = atrSeries(high, low, close, period);
-    return atr.map((v, i) => (v == null || !(close[i] > 0) ? null : (v / close[i]) * 100));
-  }
-  /**
-   * Causal regime label per bar, using the SAME rules as classifyRegime():
-   *   HIGH_VOL if ATR% > 5, else BULL (RSI>60 & price>SMA), else BEAR
-   *   (RSI<40 & price<SMA), else CHOP.
-   *
-   * Produced as a series (not a single label) because a regime-aware strategy
-   * must know the regime AT THE BAR IT IS TRADING, using only past data.
-   */
-  function regimeSeries(candles, opts = {}) {
-    const { close, high, low } = candles;
-    const rsiPeriod = opts.rsiPeriod || 14;
-    const atrPeriod = opts.atrPeriod || 14;
-    const smaPeriod = opts.smaPeriod || 20;
-
-    const rsi = rsiSeries(close, rsiPeriod);
-    const atrPct = atrPercentSeries(high, low, close, atrPeriod);
-    const sma = smaSeries(close, smaPeriod);
-    const out = new Array(close.length).fill(null);
-
-    for (let i = 0; i < close.length; i++) {
-      if (rsi[i] == null || atrPct[i] == null || sma[i] == null) continue;
-      if (atrPct[i] > 5) out[i] = "HIGH_VOL";
-      else if (rsi[i] > 60 && close[i] > sma[i]) out[i] = "BULL";
-      else if (rsi[i] < 40 && close[i] < sma[i]) out[i] = "BEAR";
-      else out[i] = "CHOP";
-    }
-    return { regime: out, rsi, atrPct, sma };
   }
 
   /**

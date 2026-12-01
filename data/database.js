@@ -12,7 +12,11 @@ class FileDatabase {
       sessions: {},
       tradeLogs: [],
       userState: {},
-      taskClaims: {}
+      taskClaims: {},
+      elo: {},
+      evolution: {},
+      safety: {},
+      bots: {}
 };
     this.init();
   }
@@ -29,6 +33,10 @@ class FileDatabase {
           if (!this.data.users) this.data.users = {};
           if (!this.data.sessions) this.data.sessions = {};
           if (!this.data.taskClaims) this.data.taskClaims = {};
+          if (!this.data.elo) this.data.elo = {};
+          if (!this.data.evolution) this.data.evolution = {};
+          if (!this.data.safety) this.data.safety = {};
+          if (!this.data.bots) this.data.bots = {};
         }
       } else {
         this.save();
@@ -40,7 +48,11 @@ class FileDatabase {
         sessions: {},
         tradeLogs: [],
         userState: {},
-      taskClaims: {}
+      taskClaims: {},
+      elo: {},
+      evolution: {},
+      safety: {},
+      bots: {}
 };
     }
   }
@@ -76,6 +88,25 @@ class FileDatabase {
   getUser(address) {
     if (!address || typeof address !== 'string') return null;
     return this.data.users[address.toLowerCase()] || null;
+  }
+
+  // ===== Bot registry (preconditions, 2026-11-30) =====
+  //
+  // Bots used to live in a second user store, root users.json, read via
+  // user_persistence.js. That file is retired: the bot registry is now the
+  // `bots` collection in trade_arena.json, keyed by lowercase owner
+  // address, each entry { id, bots: [...], trades: [] }. The
+  // AutonomousWorker and the /api/bot/* + /api/wallet/tokens endpoints
+  // read/write it through these methods. getAllBots() returns the live
+  // collection object (the same load-mutate-save pattern
+  // user_persistence.js had); call saveAllBots() after mutating it.
+  getAllBots() {
+    if (!this.data.bots) this.data.bots = {};
+    return this.data.bots;
+  }
+
+  saveAllBots() {
+    this.save();
   }
 
   createSession(address, initialBalance = 0) {
@@ -207,6 +238,101 @@ class FileDatabase {
     if (!address || typeof address !== 'string') return null;
     const cleanAddr = address.toLowerCase();
     return this.data.userState[cleanAddr] || null;
+  }
+
+  // ===== ELO tournament state (server-side, per address) =====
+  //
+  // The browser engine used to keep ELO in localStorage only, so every
+  // device ran a separate tournament and a cleared browser reset it. These
+  // methods persist the FULL ELO state (ratings, matches, wins/losses,
+  // generation, history) in trade_arena.json, keyed by lowercase address,
+  // so the tournament survives reloads, restarts and device switches.
+  // NOTE: same per-address pattern as userState — no auth. Anyone who knows
+  // an address can read or overwrite that address's ELO. See ROUND-ELO-BUILD.md.
+
+  saveEloState(address, eloState) {
+    if (!address || typeof address !== 'string') return null;
+    if (!eloState || typeof eloState !== 'object') return null;
+    const cleanAddr = address.toLowerCase();
+    if (!this.data.elo) this.data.elo = {};
+    this.data.elo[cleanAddr] = {
+      address: cleanAddr,
+      elo: eloState,
+      updatedAt: new Date().toISOString()
+    };
+    this.save();
+    return this.data.elo[cleanAddr];
+  }
+
+  getEloState(address) {
+    if (!address || typeof address !== 'string') return null;
+    if (!this.data.elo) return null;
+    return this.data.elo[address.toLowerCase()] || null;
+  }
+
+  getAllEloStates() {
+    if (!this.data.elo) return [];
+    return Object.values(this.data.elo);
+  }
+
+  // ===== Evolution state (audit §8.6, Phase 6 evolution half) =====
+  //
+  // Per-address evolution state: strategy versions + genomes, ancestry,
+  // generation events, open PIPs, retired versions. Same per-address
+  // pattern as ELO. This is the evolution loop's store: the
+  // EvolutionService is pure and returns a new state; these methods are
+  // the only persistence. Retired versions are archived here and never
+  // deleted by any method in this file.
+  saveEvolutionState(address, evoState) {
+    if (!address || typeof address !== 'string') return null;
+    if (!evoState || typeof evoState !== 'object') return null;
+    const cleanAddr = address.toLowerCase();
+    if (!this.data.evolution) this.data.evolution = {};
+    this.data.evolution[cleanAddr] = {
+      address: cleanAddr,
+      evolution: evoState,
+      updatedAt: new Date().toISOString()
+    };
+    this.save();
+    return this.data.evolution[cleanAddr];
+  }
+
+  getEvolutionState(address) {
+    if (!address || typeof address !== 'string') return null;
+    if (!this.data.evolution) return null;
+    return this.data.evolution[address.toLowerCase()] || null;
+  }
+
+  // ===== Safety Controls state (UI fixes, 2026-12-01) =====
+  //
+  // Per-address Safety Controls state: daily loss limit (+ pending
+  // increase with its 24h effective time), daily-loss hit timestamps,
+  // cooling-off lockout (until / reason / escalated flag). Same
+  // per-address pattern as ELO/evolution: persisted in trade_arena.json
+  // under the `safety` collection, keyed by lowercase address, so a
+  // take-a-break or self-exclusion survives reloads, restarts and device
+  // switches. The client Safety Controls panel reads/writes this through
+  // the session-authenticated /api/user/safety/:address endpoints; the
+  // swap path consults it too (see handleSwapRequest). The old global,
+  // in-memory serverSafetyState (admin-only endpoint) is untouched.
+  saveSafetyState(address, safetyState) {
+    if (!address || typeof address !== 'string') return null;
+    if (!safetyState || typeof safetyState !== 'object') return null;
+    const cleanAddr = address.toLowerCase();
+    if (!this.data.safety) this.data.safety = {};
+    this.data.safety[cleanAddr] = {
+      address: cleanAddr,
+      safety: safetyState,
+      updatedAt: new Date().toISOString()
+    };
+    this.save();
+    return this.data.safety[cleanAddr];
+  }
+
+  getSafetyState(address) {
+    if (!address || typeof address !== 'string') return null;
+    if (!this.data.safety) return null;
+    return this.data.safety[address.toLowerCase()] || null;
   }
 
   // ===== Earn / task module =====

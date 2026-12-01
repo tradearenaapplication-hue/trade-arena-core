@@ -12,8 +12,15 @@
 
 const { ethers } = require('ethers');
 const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
 const { execSync } = require('child_process');
 const tokenManager = require('./TokenManager');
+// Shared fail-safe DRY_RUN check (Phase 7). Previously this file used
+// `DRY_RUN === 'true' || !TRADING_PRIVATE_KEY`, which ran LIVE whenever
+// DRY_RUN was unset and a key existed — the opposite of the server's
+// fail-safe default. One definition now lives in services/dry-run.js.
+const { isDryRunMode } = require('./dry-run');
 
 /**
  * Per-network deployment table.
@@ -87,6 +94,25 @@ class OnchainExecutionEngine {
 
         this.UNISWAP_ROUTER = network.swapRouter;
         this.UNISWAP_QUOTER = network.quoter;
+
+        // Phase 8 — execution hardening.
+        //
+        // Idempotency store: every executed order is recorded by its client
+        // order id in data/execution-orders.json, so a retry (same id) can
+        // never submit the same trade twice. Capped so the file cannot grow
+        // without bound (oldest entries pruned first).
+        this._ordersFile = path.join(__dirname, '..', 'data', 'execution-orders.json');
+        this._maxStoredOrders = Number(process.env.EXECUTION_MAX_STORED_ORDERS || 500);
+        // Provider-outage guard: consecutive RPC failures trip a cooldown
+        // during which the signer path refuses to trade (see
+        // _probeProvider / recordProviderFailure). The mm path is unaffected
+        // — it uses MetaMask's infrastructure, not this RPC.
+        this._providerFailures = 0;
+        this._providerDownUntil = 0;
+        this._outageThreshold = Number(process.env.EXECUTION_OUTAGE_THRESHOLD || 3);
+        this._outageCooldownMs = Number(process.env.EXECUTION_OUTAGE_COOLDOWN_MS || 60000);
+        // Sleep between TWAP/VWAP slices; overridable for tests.
+        this._sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     }
 
     /**
@@ -786,7 +812,7 @@ class OnchainExecutionEngine {
      * Enforces the complete lifecycle:
      * SIGNAL -> RISK VALIDATION -> QUOTE -> BALANCE -> ALLOWANCE -> APPROVAL -> CONSTRUCTION -> GAS -> SIMULATION -> BROADCAST -> RECEIPT -> DECODE -> PERSIST
      */
-    async executeTrade(tradeRequest) {
+    async _executeTradeOnce(tradeRequest) {
         const { botId, fromToken, toToken, amount, slippageBps = 100 } = tradeRequest; // slippageBps default 100 (1%)
         console.log(`[OnchainExecutionEngine] Starting execution for Bot #${botId}: Swap ${amount} ${fromToken} -> ${toToken}`);
 
@@ -802,10 +828,21 @@ class OnchainExecutionEngine {
             throw new Error(`CRITICAL: Asset validation failed. Tokens must be whitelisted ${this.NETWORK.name} assets. In: ${fromToken}, Out: ${toToken}`);
         }
 
+        // Phase 8 — DRY_RUN fail-safe (the Phase 7 incident): DRY_RUN must
+        // be decided BEFORE the MetaMask Agent Wallet path below. Previously
+        // the DRY_RUN check sat after the mm doctor/swap block, so an
+        // authenticated mm CLI submitted a REAL swap even in DRY_RUN mode.
+        // DRY_RUN (unset or 'true') now returns the no-op fill here and can
+        // never reach a live submission path.
+        if (isDryRunMode()) {
+            console.log('[OnchainExecutionEngine] Running in DRY_RUN mode. No transaction is broadcast.');
+            return this._dryRunNoopFill(amount);
+        }
+
         // 🚀 METAMASK AGENT WALLET INTEGRATION
         // Check if mm CLI is available and authenticated
         let useAgentWallet = false;
-        const mmPath = process.env.MM_PATH || 'mm';
+        const mmPath = this.resolveMmBinary();
 
         try {
             const doctorOutput = execSync(`${mmPath} doctor --json`, {
@@ -859,40 +896,22 @@ class OnchainExecutionEngine {
             }
         }
 
-        const isDryRun = process.env.DRY_RUN === 'true' || !process.env.TRADING_PRIVATE_KEY;
+        // Fail-safe DRY_RUN (Phase 7): unset DRY_RUN means DRY_RUN, even
+        // when a key exists. Previously `DRY_RUN === 'true'` ran LIVE on an
+        // unset flag — the opposite of the server's default.
+        const isDryRun = isDryRunMode() || !process.env.TRADING_PRIVATE_KEY;
         if (isDryRun) {
             console.log('[OnchainExecutionEngine] Running in DRY_RUN mode. No transaction is broadcast.');
-            // A dry run must not invent a result.
-            //
-            // This returned `amount * 0.99` - a hardcoded 1% profit on every
-            // trade. Dry mode therefore reported a bot making 1% per trade
-            // forever, which is not a simulation of anything: it is a fabricated
-            // profit curve, and it was the single most misleading line in the
-            // trading path. Anyone validating a strategy here would have seen
-            // consistent profits and concluded the strategy worked.
-            //
-            // Without a real quote there is nothing honest to return, so the
-            // output is the input: a fill is reported as exactly what went in,
-            // zero P&L, and the caller can tell that from a real fill because
-            // mode is DRY_RUN and there is no tx hash.
-            return {
-                success: true,
-                mode: 'DRY_RUN',
-                txHash: null,
-                blockNumber: null,
-                fromAmount: amount,
-                toAmount: amount,
-                // Explicitly zero, and labelled: no edge was modelled.
-                pnlUsd: 0,
-                simulated: true,
-                note: 'DRY_RUN: no quote was fetched and no profit is implied. ' +
-                      'This is a no-op fill, not a simulated result.',
-                gasUsed: '0',
-                gasCostETH: '0',
-                gasCostUSD: null,
-                timestamp: Date.now()
-            };
+            // A dry run must not invent a result. See _dryRunNoopFill for
+            // the reasoning: the fill is the input, zero P&L, no tx hash.
+            return this._dryRunNoopFill(amount);
         }
+
+        // Phase 8 — provider-outage guard. The signer path below depends on
+        // this RPC; if it is down, refuse before any balance/allowance work
+        // rather than failing halfway through a trade. The mm path above is
+        // unaffected (it uses MetaMask's infrastructure, not this RPC).
+        await this._probeProvider();
 
         // 2. Risk Validation (Limits Check)
         //
@@ -1287,6 +1306,390 @@ class OnchainExecutionEngine {
 
             throw error;
         }
+    }
+    // ================================================================
+    // PHASE 8 — EXECUTION HARDENING
+    // ================================================================
+
+    /**
+     * The wallet binary, resolved per call so tests can point it at a fake
+     * via MM_CLI_PATH (the override the flashloan service already honours).
+     * MM_PATH is the older name, kept as a fallback.
+     */
+    resolveMmBinary() {
+        return process.env.MM_CLI_PATH || process.env.MM_PATH || 'mm';
+    }
+
+    /**
+     * The DRY_RUN no-op fill. A dry run must not invent a result: this once
+     * returned `amount * 0.99` — a hardcoded 1% profit on every trade, i.e.
+     * a fabricated profit curve. Without a real quote there is nothing
+     * honest to return, so the output is the input: a fill is reported as
+     * exactly what went in, zero P&L, and the caller can tell that from a
+     * real fill because mode is DRY_RUN and there is no tx hash.
+     */
+    _dryRunNoopFill(amount) {
+        return {
+            success: true,
+            mode: 'DRY_RUN',
+            txHash: null,
+            blockNumber: null,
+            fromAmount: amount,
+            toAmount: amount,
+            // Explicitly zero, and labelled: no edge was modelled.
+            pnlUsd: 0,
+            simulated: true,
+            note: 'DRY_RUN: no quote was fetched and no profit is implied. ' +
+                  'This is a no-op fill, not a simulated result.',
+            gasUsed: '0',
+            gasCostETH: '0',
+            gasCostUSD: null,
+            timestamp: Date.now()
+        };
+    }
+
+    // ---- Idempotency store (data/execution-orders.json) ----
+
+    _loadOrders() {
+        try {
+            const raw = fs.readFileSync(this._ordersFile, 'utf8');
+            const parsed = JSON.parse(raw);
+            if (!parsed || typeof parsed !== 'object' || !parsed.orders || typeof parsed.orders !== 'object') {
+                throw new Error('execution-orders store has an unexpected shape');
+            }
+            return parsed;
+        } catch (e) {
+            if (e && e.code === 'ENOENT') return { orders: {} };
+            // A corrupt store fails closed: executing without the dedup
+            // record risks submitting the same trade twice.
+            throw new Error(`EXECUTION_ORDER_STORE_CORRUPT: ${e.message}`);
+        }
+    }
+
+    _persistOrders(store) {
+        const ids = Object.keys(store.orders);
+        if (ids.length > this._maxStoredOrders) {
+            // Prune the oldest by createdAt so the file cannot grow without bound.
+            ids.sort((a, b) => (store.orders[a].createdAt || 0) - (store.orders[b].createdAt || 0));
+            for (const id of ids.slice(0, ids.length - this._maxStoredOrders)) delete store.orders[id];
+        }
+        const dir = path.dirname(this._ordersFile);
+        if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+        const tmp = this._ordersFile + '.tmp';
+        fs.writeFileSync(tmp, JSON.stringify(store, null, 2), 'utf8');
+        fs.renameSync(tmp, this._ordersFile);
+    }
+
+    _recordOrder(clientOrderId, entry) {
+        const store = this._loadOrders();
+        store.orders[clientOrderId] = { ...entry, updatedAt: Date.now() };
+        this._persistOrders(store);
+    }
+
+    _getOrder(clientOrderId) {
+        return this._loadOrders().orders[clientOrderId] || null;
+    }
+
+    /**
+     * Idempotent order submission. The caller supplies a stable
+     * clientOrderId (generated if absent); a retry with the same id replays
+     * the stored result instead of submitting again, and an in-flight id is
+     * refused rather than double-submitted. A failed order may be retried
+     * with the same id. The check + 'submitted' record are synchronous, so
+     * two concurrent retries cannot both slip through the gap.
+     */
+    async executeTrade(tradeRequest) {
+        const clientOrderId = String(
+            (tradeRequest && tradeRequest.clientOrderId) || crypto.randomUUID()
+        );
+        const existing = this._getOrder(clientOrderId);
+        if (existing) {
+            if (existing.status === 'confirmed') {
+                return { ...existing.result, duplicate: true, clientOrderId };
+            }
+            if (existing.status === 'submitted') {
+                return {
+                    success: false,
+                    duplicate: true,
+                    status: 'submitted',
+                    clientOrderId,
+                    error: 'Order already submitted and still in flight; not re-submitting.'
+                };
+            }
+            // status 'failed' (or anything else): allow a retry.
+        }
+        this._recordOrder(clientOrderId, {
+            status: 'submitted',
+            createdAt: Date.now(),
+            request: {
+                botId: tradeRequest.botId,
+                fromToken: tradeRequest.fromToken,
+                toToken: tradeRequest.toToken,
+                amount: tradeRequest.amount,
+                slippageBps: tradeRequest.slippageBps
+            }
+        });
+        try {
+            const result = await this._executeTradeOnce(tradeRequest);
+            this._recordOrder(clientOrderId, {
+                status: 'confirmed',
+                createdAt: (existing && existing.createdAt) || Date.now(),
+                request: (existing && existing.request) || undefined,
+                result
+            });
+            return { ...result, clientOrderId };
+        } catch (error) {
+            this._recordOrder(clientOrderId, {
+                status: 'failed',
+                createdAt: (existing && existing.createdAt) || Date.now(),
+                request: (existing && existing.request) || undefined,
+                error: error && error.message ? error.message : String(error)
+            });
+            throw error;
+        }
+    }
+
+    // ---- TWAP / VWAP ----
+
+    /**
+     * Execute a large order as slices over time. TWAP splits evenly; VWAP
+     * follows the supplied volumeProfile (weights per slice). Each slice is
+     * its own idempotent order (`${clientOrderId}#${i}`), so re-running a
+     * partial schedule replays finished slices from the store instead of
+     * submitting them again. A failed slice stops the schedule; the
+     * remaining slices are marked skipped and the result is PARTIAL.
+     */
+    async executeTwap(params) {
+        return this._executeScheduled({ ...params, kind: 'TWAP' });
+    }
+
+    async executeVwap(params) {
+        return this._executeScheduled({ ...params, kind: 'VWAP' });
+    }
+
+    async _executeScheduled(params) {
+        const {
+            kind, fromToken, toToken, totalAmount, slices,
+            intervalMs = 0, volumeProfile, clientOrderId: suppliedId,
+            slippageBps = 100, botId
+        } = params || {};
+        if (kind !== 'TWAP' && kind !== 'VWAP') throw new Error(`Unknown schedule kind "${kind}"`);
+        const total = Number(totalAmount);
+        if (!Number.isFinite(total) || total <= 0) throw new Error('totalAmount must be a positive number');
+        const n = Number(slices);
+        if (!Number.isInteger(n) || n < 1) throw new Error('slices must be an integer >= 1');
+        if (!Number.isFinite(Number(intervalMs)) || Number(intervalMs) < 0) throw new Error('intervalMs must be >= 0');
+        let weights;
+        if (kind === 'VWAP') {
+            if (!Array.isArray(volumeProfile) || volumeProfile.length !== n) {
+                throw new Error('VWAP requires a volumeProfile with one weight per slice');
+            }
+            weights = volumeProfile.map((w) => Number(w));
+            if (weights.some((w) => !Number.isFinite(w) || w < 0)) throw new Error('volumeProfile weights must be non-negative numbers');
+            const sum = weights.reduce((a, b) => a + b, 0);
+            if (sum <= 0) throw new Error('volumeProfile weights must sum to more than 0');
+            weights = weights.map((w) => w / sum);
+        } else {
+            weights = Array(n).fill(1 / n);
+        }
+
+        const clientOrderId = String(suppliedId || crypto.randomUUID());
+        const existing = this._getOrder(clientOrderId);
+        if (existing && existing.status === 'confirmed') {
+            return { ...existing.result, duplicate: true, clientOrderId };
+        }
+
+        // Slice amounts: every slice but the last takes its exact weight;
+        // the last slice takes the remainder so rounding cannot lose dust.
+        const amounts = [];
+        let allocated = 0;
+        for (let i = 0; i < n; i++) {
+            if (i === n - 1) amounts.push(total - allocated);
+            else { const a = total * weights[i]; amounts.push(a); allocated += a; }
+        }
+
+        const sliceResults = [];
+        let status = 'confirmed';
+        for (let i = 0; i < n; i++) {
+            if (i > 0 && Number(intervalMs) > 0) await this._sleep(Number(intervalMs));
+            const sliceId = `${clientOrderId}#${i}`;
+            try {
+                const fill = await this.executeTrade({
+                    botId, fromToken, toToken, amount: amounts[i],
+                    slippageBps, clientOrderId: sliceId
+                });
+                sliceResults.push({ index: i, amount: amounts[i], status: 'filled', result: fill });
+            } catch (error) {
+                sliceResults.push({ index: i, amount: amounts[i], status: 'failed', error: error.message });
+                status = 'PARTIAL';
+                for (let j = i + 1; j < n; j++) {
+                    sliceResults.push({ index: j, amount: amounts[j], status: 'skipped' });
+                }
+                break;
+            }
+        }
+        const totalFilled = sliceResults
+            .filter((s) => s.status === 'filled')
+            .reduce((sum, s) => sum + Number((s.result && s.result.toAmount) || 0), 0);
+        const result = {
+            success: status === 'confirmed',
+            kind, status,
+            clientOrderId,
+            slices: sliceResults,
+            totalFilled,
+            timestamp: Date.now()
+        };
+        this._recordOrder(clientOrderId, {
+            status, createdAt: (existing && existing.createdAt) || Date.now(),
+            request: { fromToken, toToken, totalAmount: total, slices: n, kind },
+            result
+        });
+        return result;
+    }
+
+    // ---- Execution-cost estimation (no broadcast) ----
+
+    /**
+     * Estimate what a swap would cost before submitting it: the quoted
+     * output in USD, the gas in USD, the slippage allowance in USD, and the
+     * net output after all three. Read-only — it fetches a quote and gas
+     * parameters and never broadcasts.
+     */
+    async estimateExecutionCost({ fromToken, toToken, amount, slippageBps = 100 }) {
+        const resolvedIn = tokenManager.resolveToken(fromToken);
+        const resolvedOut = tokenManager.resolveToken(toToken, { asInput: false });
+        if (!resolvedIn || !resolvedOut) {
+            throw new Error(`Cannot estimate cost: tokens must be whitelisted assets. In: ${fromToken}, Out: ${toToken}`);
+        }
+        const qty = Number(amount);
+        if (!Number.isFinite(qty) || qty <= 0) throw new Error('amount must be a positive number');
+        const amountInRaw = ethers.parseUnits(qty.toString(), resolvedIn.decimals);
+        const amountOutRaw = await this.getUniswapV3Quote(resolvedIn.address, resolvedOut.address, amountInRaw);
+        const outHuman = Number(ethers.formatUnits(amountOutRaw, resolvedOut.decimals));
+        const quoteOutUsd = await this.estimateUsdValue(resolvedOut, outHuman);
+        if (quoteOutUsd === null) throw new Error('Cannot estimate cost: no USD price for the output token');
+        const gas = await this.estimateGasParams({ to: this.UNISWAP_ROUTER, data: '0x', value: 0 });
+        const ethPriceUsd = await this.getTokenPriceUSD('ETH');
+        if (ethPriceUsd === null || ethPriceUsd === undefined) throw new Error('Cannot estimate cost: no USD price for ETH');
+        const gasEth = Number(ethers.formatEther(gas.gasLimit * (gas.maxFeePerGas || gas.gasPrice || 0n)));
+        const gasUsd = gasEth * ethPriceUsd;
+        const slippageUsd = (quoteOutUsd * Number(slippageBps)) / 10000;
+        return {
+            quoteOutUsd,
+            gasUsd,
+            slippageUsd,
+            totalCostUsd: gasUsd + slippageUsd,
+            netOutUsd: quoteOutUsd - gasUsd - slippageUsd,
+            gasLimit: gas.gasLimit.toString(),
+            maxFeePerGasGwei: Number(ethers.formatUnits(gas.maxFeePerGas || gas.gasPrice || 0n, 'gwei')),
+            ethPriceUsd
+        };
+    }
+
+    // ---- Provider-outage guard ----
+
+    recordProviderFailure() {
+        this._providerFailures += 1;
+        if (this._providerFailures >= this._outageThreshold) {
+            this._providerDownUntil = Date.now() + this._outageCooldownMs;
+            console.error(
+                `[OnchainExecutionEngine] RPC outage: ${this._providerFailures} consecutive failures; ` +
+                `signer path paused for ${this._outageCooldownMs}ms.`
+            );
+        }
+    }
+
+    recordProviderSuccess() {
+        this._providerFailures = 0;
+        this._providerDownUntil = 0;
+    }
+
+    isProviderOutage() {
+        return Date.now() < this._providerDownUntil;
+    }
+
+    /**
+     * Live-probe the RPC before the signer path trades. A null result or a
+     * throw counts as a failure; consecutive failures trip the cooldown
+     * (see recordProviderFailure). No provider (DRY_RUN / no key) means
+     * nothing to probe — that caller is not on the signer path.
+     */
+    async _probeProvider() {
+        if (this.isProviderOutage()) {
+            throw new Error(
+                'EXECUTION_PROVIDER_OUTAGE: the RPC is in a cooldown after consecutive failures; ' +
+                'refusing to trade until it recovers.'
+            );
+        }
+        if (!this.provider) return true;
+        let reachable = false;
+        try {
+            const block = await withTimeout(this.provider.getBlockNumber(), 5000, 'provider outage probe');
+            reachable = block !== null;
+        } catch (e) {
+            reachable = false;
+        }
+        if (!reachable) {
+            this.recordProviderFailure();
+            throw new Error('EXECUTION_PROVIDER_OUTAGE: RPC unreachable; refusing to trade until it recovers.');
+        }
+        this.recordProviderSuccess();
+        return true;
+    }
+
+    // ---- Order reconciliation ----
+
+    /**
+     * Reconcile one recorded order against the chain. DRY_RUN orders (and
+     * any order without a tx hash) reconcile trivially from the record.
+     * Orders with a tx hash are checked against the receipt: confirmed,
+     * reverted, or still pending. Read-only except for updating the stored
+     * status to match the receipt.
+     */
+    async reconcileOrder(clientOrderId) {
+        const order = this._getOrder(clientOrderId);
+        if (!order) return { found: false, clientOrderId };
+        const result = order.result || {};
+        const txHash = result.txHash || order.txHash || null;
+        if (!txHash) {
+            return { found: true, clientOrderId, status: order.status, txHash: null, reconciled: 'NO_TX' };
+        }
+        if (!this.provider) {
+            return { found: true, clientOrderId, status: order.status, txHash, reconciled: 'PROVIDER_UNAVAILABLE' };
+        }
+        const receipt = await this.provider.getTransactionReceipt(txHash);
+        if (!receipt) {
+            return { found: true, clientOrderId, status: 'pending', txHash, reconciled: 'PENDING' };
+        }
+        const status = Number(receipt.status) === 1 ? 'confirmed' : 'reverted';
+        const gasUsed = receipt.gasUsed ? receipt.gasUsed.toString() : null;
+        const gasPrice = receipt.gasPrice || receipt.effectiveGasPrice || null;
+        const gasCostEth = (receipt.gasUsed && gasPrice)
+            ? ethers.formatEther(receipt.gasUsed * gasPrice)
+            : null;
+        this._recordOrder(clientOrderId, {
+            ...order,
+            status,
+            receipt: { gasUsed, gasCostEth, blockNumber: receipt.blockNumber }
+        });
+        return {
+            found: true, clientOrderId, status, txHash,
+            reconciled: status === 'confirmed' ? 'CONFIRMED' : 'REVERTED',
+            gasUsed, gasCostEth
+        };
+    }
+
+    async reconcileAll() {
+        const store = this._loadOrders();
+        const out = [];
+        for (const id of Object.keys(store.orders)) {
+            const order = store.orders[id];
+            const txHash = (order.result && order.result.txHash) || order.txHash;
+            if (!txHash) continue;
+            if (order.status === 'reverted') continue;
+            out.push(await this.reconcileOrder(id));
+        }
+        return out;
     }
 }
 

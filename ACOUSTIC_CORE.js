@@ -116,6 +116,9 @@
     // index.html already injects #avControls with SFX/voice/audio toggles.
     // Don't add a second, duplicate set of buttons in the header.
     if (document.getElementById('avControls')) return;
+    // _injectAVControls() removes this panel when it runs after login and
+    // sets this flag; a later re-init must not resurrect the duplicate set.
+    if (window.__avControlsInjected) return;
 
     const panel = document.createElement('div');
     panel.id = 'acoustic-ctrl';
@@ -147,17 +150,43 @@
   // ══════════════════════════════════════════════════════
   // TOGGLE FUNCTIONS
   // ══════════════════════════════════════════════
+  // Keep every audio button in the same state, whichever set rendered.
+  // The injected #avControls set (index.html) is the only set after login,
+  // but the acoustic-* buttons may still exist from before login, and the
+  // legacy music toggle updates only #audioBtn.
+  function syncAvButtons() {
+    const sfxBtn = document.getElementById('sfxBtn');
+    if (sfxBtn) { sfxBtn.classList.toggle('av-on', CONFIG.sfx.enabled); sfxBtn.setAttribute('aria-pressed', CONFIG.sfx.enabled); }
+    const acSfx = document.getElementById('acoustic-sfx-btn');
+    if (acSfx) { acSfx.textContent = CONFIG.sfx.enabled ? '🔊' : '🔇'; acSfx.classList.toggle('av-on', CONFIG.sfx.enabled); }
+    const fxBtn = document.getElementById('fxBtn');
+    if (fxBtn) { fxBtn.classList.toggle('av-on', CONFIG.fx.enabled); fxBtn.setAttribute('aria-pressed', CONFIG.fx.enabled); }
+    const acFx = document.getElementById('acoustic-fx-btn');
+    if (acFx) { acFx.classList.toggle('av-on', CONFIG.fx.enabled); }
+    const voiceBtn = document.getElementById('voiceBtn');
+    if (voiceBtn) { voiceBtn.classList.toggle('av-on', CONFIG.voice.enabled); voiceBtn.setAttribute('aria-pressed', CONFIG.voice.enabled); }
+    const acVoice = document.getElementById('acoustic-voice-btn');
+    if (acVoice) { acVoice.classList.toggle('av-on', CONFIG.voice.enabled); acVoice.textContent = CONFIG.voice.enabled ? '🗣️' : '🤐'; }
+    const audioBtn = document.getElementById('audioBtn');
+    if (audioBtn) { audioBtn.classList.toggle('av-on', CONFIG.audio.enabled); audioBtn.setAttribute('aria-pressed', CONFIG.audio.enabled); }
+    const acAudio = document.getElementById('acoustic-audio-btn');
+    if (acAudio) { acAudio.classList.toggle('av-on', CONFIG.audio.enabled); }
+  }
+
   function toggleSFX() {
     if (!sfx) return;
 
     CONFIG.sfx.enabled = !CONFIG.sfx.enabled;
     if (sfx.setMuted) sfx.setMuted(!CONFIG.sfx.enabled);
 
-    const btn = document.getElementById('acoustic-sfx-btn');
-    if (btn) {
-      btn.textContent = CONFIG.sfx.enabled ? '🔊' : '🔇';
-      btn.classList.toggle('av-on', CONFIG.sfx.enabled);
-    }
+    // The inline SFX engine (index.html) plays the spin sounds and keeps
+    // its own enabled flag; toggling only the window engine left spins
+    // audible after "mute". Keep the two engines in the same state.
+    try {
+      if (typeof SFX !== 'undefined' && SFX.enabled !== CONFIG.sfx.enabled) SFX.toggle();
+    } catch (e) { /* inline engine not present */ }
+
+    syncAvButtons();
   }
 
   function toggleFX() {
@@ -166,10 +195,7 @@
     CONFIG.fx.enabled = !CONFIG.fx.enabled;
     CONFIG.fx.enabled ? fx.enable() : fx.disable();
 
-    const btn = document.getElementById('acoustic-fx-btn');
-    if (btn) {
-      btn.classList.toggle('av-on', CONFIG.fx.enabled);
-    }
+    syncAvButtons();
   }
 
   function toggleVOICE() {
@@ -179,11 +205,13 @@
     CONFIG.voice.enabled = !CONFIG.voice.muted;
     if (voice.setMuted) voice.setMuted(CONFIG.voice.muted);
 
-    const btn = document.getElementById('acoustic-voice-btn');
-    if (btn) {
-      btn.classList.toggle('av-on', CONFIG.voice.enabled);
-      btn.textContent = CONFIG.voice.enabled ? '🗣️' : '🤐';
-    }
+    // Same dual-engine problem as SFX: the inline VOICE engine announces
+    // trade opens (spinBot calls VOICE.tradeOpen()) with its own flag.
+    try {
+      if (typeof VOICE !== 'undefined' && VOICE.enabled !== CONFIG.voice.enabled) VOICE.toggle();
+    } catch (e) { /* inline engine not present */ }
+
+    syncAvButtons();
   }
 
   function toggleAudio() {
@@ -198,10 +226,7 @@
       audioEngine.stop();
     }
 
-    const btn = document.getElementById('acoustic-audio-btn');
-    if (btn) {
-      btn.classList.toggle('av-on', CONFIG.audio.enabled);
-    }
+    syncAvButtons();
   }
 
   // ══════════════════════════════════════════════════════

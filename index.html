@@ -32,7 +32,7 @@
    what made the UI look like unstyled "skeleton" HTML. The --bg/--panel
    custom properties are declared further down in this same <style> block. */
 *, *::before, *::after { box-sizing: border-box; }
-html { overflow-y: auto; height: 100%; }
+html { overflow-y: auto; overflow-x: hidden; height: 100%; }
 body {
   margin: 0;
   background: var(--bg);
@@ -384,7 +384,10 @@ a, button, input, select, textarea {
 .bus-apply-secondary:hover{border-color:var(--cyan);color:var(--cyan)}
 .bus-status{font-size:8px;color:var(--dim);margin-top:6px;min-height:12px;transition:color .3s}
 /* ── header controls ── */
-.gh-controls{display:flex;align-items:center;gap:5px;flex-shrink:0}
+/* flex-wrap: the header carries ~10 nowrap controls; without wrapping they
+   formed an unwrappable ~600px row that overflowed any narrower viewport
+   and cut the header (and the bus panel beneath it) off at the right edge. */
+.gh-controls{display:flex;align-items:center;gap:5px;flex-wrap:wrap;flex-shrink:1;min-width:0}
 .gh-bot-btn{width:26px;height:26px;border:1px solid var(--border);border-radius:5px;background:var(--chrome);color:#fff;font-size:14px;line-height:1;cursor:pointer;display:flex;align-items:center;justify-content:center;transition:all .15s;flex-shrink:0}
 .gh-bot-btn:hover{border-color:var(--gold2);color:var(--gold2)}
 .gh-bot-btn:disabled{opacity:.3;cursor:not-allowed}
@@ -616,6 +619,8 @@ a, button, input, select, textarea {
 .op-live-pnl.pend{color:var(--amber)}
 .op-timer{font-size:8px;color:var(--cyan);margin-top:1px}
 .op-exit-label{font-size:7px;color:var(--dim)}
+.op-close-btn{margin-top:5px;padding:3px 10px;font-family:'Bungee',display;font-size:8px;letter-spacing:1px;background:rgba(255,45,120,.15);border:1px solid var(--hot);border-radius:4px;color:var(--hot);cursor:pointer}
+.op-close-btn:hover{background:rgba(255,45,120,.35);color:#fff}
 .m-strats{display:flex;gap:4px;padding:3px 9px}
 .m-pill{flex:1;background:var(--chrome);border:1px solid var(--border);border-radius:4px;padding:3px 2px;text-align:center}
 .m-pill .pl{font-size:6px;color:var(--dim);text-transform:uppercase;letter-spacing:.5px}
@@ -694,6 +699,7 @@ a, button, input, select, textarea {
 .consensus-bar-wrap{margin:3px 9px 5px;height:4px;background:var(--border);border-radius:2px;overflow:hidden}
 .consensus-bar-fill{height:100%;border-radius:2px;transition:width .4s ease}
 .consensus-label{margin:0 9px 4px;display:flex;justify-content:space-between;font-size:7px;color:var(--dim)}
+.m-elo{margin:0 9px 4px;font-size:8px;color:var(--dim);text-align:center;letter-spacing:1px}
 /* Ensemble panel in quant report */
 .ensemble-panel{background:var(--chrome);border:1px solid var(--border);border-radius:7px;padding:8px 10px;margin-bottom:6px}
 .ep-title{font-size:8px;color:var(--dim);text-transform:uppercase;letter-spacing:1px;margin-bottom:6px}
@@ -835,7 +841,10 @@ a, button, input, select, textarea {
 .ptc{position:fixed;pointer-events:none;z-index:8999;animation:pf 1.3s ease forwards}
 @keyframes pf{0%{transform:translateY(0) rotate(0);opacity:1}100%{transform:translateY(160px) rotate(720deg);opacity:0}}
 @keyframes pulse{0%{opacity:1;transform:scale(1)}50%{opacity:0.6;transform:scale(1.05)}100%{opacity:1;transform:scale(1)}}
-@media(max-width:640px){.bot-grid{grid-template-columns:1fr}}
+@media(max-width:640px){.bot-grid{grid-template-columns:repeat(auto-fill,minmax(230px,1fr))}}
+/* Two columns fit wherever the viewport allows; minmax degrades to a single
+   column only below ~480px. The old hard 1fr rule stacked nine machines
+   into a very long single-column scroll at every narrow width. */
 @media(min-width:641px) and (max-width:900px){.bot-grid{grid-template-columns:1fr 1fr}}
 @media(min-width:901px){.bot-grid{grid-template-columns:repeat(3,1fr)}}
 
@@ -848,14 +857,25 @@ a, button, input, select, textarea {
   border-width: 1px;
   border-radius: 8px;
 }
-.fleet-view .m-reels,
 .fleet-view .m-strats,
 .fleet-view .agent-grid,
 .fleet-view .consensus-label,
 .fleet-view .consensus-bar-wrap,
-.fleet-view .m-controls,
 .fleet-view .loss-streak-bar,
 .fleet-view .m-ticker {
+  display: none;
+}
+/* Compact mode used to hide the reels AND the per-bot controls wholesale,
+   stripping each card to a bot number and a banner. The reels stay (at half
+   height — the middle symbol is still the decision) and so does the AUTO
+   button; only SPIN/gear and the settings dropdown are dropped for space. */
+.fleet-view .m-reels,
+.fleet-view .m-reel {
+  height: 54px;
+}
+.fleet-view .m-controls .spin-btn,
+.fleet-view .m-controls .m-gear-btn,
+.fleet-view .m-controls .m-dropdown {
   display: none;
 }
 .fleet-view .m-head {
@@ -1198,6 +1218,7 @@ a, button, input, select, textarea {
   <!-- Fiat Deposit Section -->
   <div id="depositSection" style="margin-top:16px;padding:12px;border-top:1px solid var(--border);">
     <div class="divider">💰 Fiat Deposit (USDC on Base)</div>
+    <div id="moonpayModeNote" style="font-size:9px;color:var(--dim);text-align:center;margin-bottom:8px;">Loading MoonPay status…</div>
 
     <!-- Deposit Buttons -->
     <div style="display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap;">
@@ -1297,7 +1318,7 @@ a, button, input, select, textarea {
     <span class="gen-badge" id="genBadge">GEN 0</span>
     <span id="apiBreakerBadge" style="display:none"></span>
     <span id="buildBadge" title="Build version — verifies which deployment this page came from. Hover after load for commit + mode."
-          style="font-size:8px;padding:1px 6px;border-radius:8px;background:rgba(255,215,0,.08);border:1px solid rgba(255,215,0,.35);color:var(--gold2);white-space:nowrap;cursor:default">v4.1.0-local</span>
+          style="font-size:8px;padding:1px 6px;border-radius:8px;background:rgba(255,215,0,.08);border:1px solid rgba(255,215,0,.35);color:var(--gold2);white-space:nowrap;cursor:default">v4.0.0-local · DEMO</span>
   </div>
   <script>
   // Header build stamp: answers "which deployment am I looking at?" from the
@@ -1476,8 +1497,32 @@ a, button, input, select, textarea {
         Strategy Win Rate by Market Regime
       </div>
       <table class="regime-weight-table" id="regimeTable">
-        <tr><th>Strategy</th><th>TREND</th><th>CHOP</th><th>THIN</th><th>Best Regime</th></tr>
+        <tr><th>Strategy</th><th>BULL</th><th>BEAR</th><th>CHOP</th><th>HIGH_VOL</th><th>Best Regime</th></tr>
       </table>
+
+      <!-- Market Force Matrix (Phase 3) — display only, never drives a trade -->
+      <div style="font-size:8px;color:var(--dim);text-transform:uppercase;letter-spacing:1px;margin-bottom:5px">
+        Market Force Matrix <span style="text-transform:none;letter-spacing:0" id="forceMatrixMeta"></span>
+      </div>
+      <div id="forceMatrix" style="font-size:9px;color:#bbb;margin-bottom:10px">Matrix not loaded yet — open the panel to fetch it.</div>
+
+      <!-- Monte Carlo simulation (Phase 6) — display only, never drives a trade.
+           Distributions over hypothetical paths, never a prediction. -->
+      <div style="font-size:8px;color:var(--dim);text-transform:uppercase;letter-spacing:1px;margin-bottom:5px">
+        Monte Carlo <span style="text-transform:none;letter-spacing:0" id="monteCarloMeta"></span>
+      </div>
+      <div id="monteCarlo" style="font-size:9px;color:#bbb;margin-bottom:10px">Simulation not loaded yet — open the panel to fetch it.</div>
+
+      <!-- Evolution (audit §8.6, Phase 6 evolution half) — display only,
+           never drives a trade. Generational selection, PIPs, retirements
+           and ancestry from the server's evolution loop, which runs on
+           closed paper trades only. Selections are labelled noise/weak/
+           meaningful by the rating gap vs the random-walk band; a leader
+           that flips on noise is shown as noise, not a discovery. -->
+      <div style="font-size:8px;color:var(--dim);text-transform:uppercase;letter-spacing:1px;margin-bottom:5px">
+        Evolution <span style="text-transform:none;letter-spacing:0" id="evolutionMeta"></span>
+      </div>
+      <div id="evolution" style="font-size:9px;color:#bbb;margin-bottom:10px">Evolution not loaded yet — open the panel to fetch it.</div>
 
       <!-- Mutation log -->
       <div style="font-size:8px;color:var(--dim);text-transform:uppercase;letter-spacing:1px;margin-bottom:5px">
@@ -1572,7 +1617,8 @@ a, button, input, select, textarea {
           <button id="edgeSearchBtn" onclick="runEdgeSearch()" style="padding:6px 14px;background:linear-gradient(90deg,var(--amber),var(--hot));border:none;border-radius:4px;color:#fff;font-family:'Bungee',display;font-size:10px;letter-spacing:1px;cursor:pointer;white-space:nowrap;transition:all 0.2s">🔬 SEARCH FOR EDGE</button>
        </div>
        <div id="crucibleStatus" style="font-size:9px;color:var(--dim);margin-top:6px;line-height:1.5">
-         Backtests the selected asset over REAL historical candles. Nothing shown here is simulated.
+         Backtests the selected asset over REAL historical candles. Nothing shown here is simulated.<br>
+         <span style="color:var(--amber)">Backtest only — Crucible V2 results do NOT change agent ELO, weights, or learning. They are kept separate from live learning by design.</span>
        </div>
        <div id="crucibleLive" aria-live="polite" style="font-size:9px;color:var(--purple);margin-top:4px;line-height:1.5"></div>
        <div id="edgeSearchResult" style="font-size:9px;margin-top:6px"></div>
@@ -1735,6 +1781,10 @@ a, button, input, select, textarea {
       <div style="font-size:8px; color:var(--dim); margin-top:10px; text-align:center">
         High ELO agents gain more voting weight. Performance below 1000 ELO triggers a PIP.
       </div>
+      <div id="globalLeaderboardRows" style="margin-top:12px"></div>
+      <div style="font-size:8px; color:var(--dim); margin-top:6px; text-align:center">
+        Global leaderboard — server-side ELO across all players. Your ratings persist across devices and reloads.
+      </div>
     </div>
   </div>
 
@@ -1771,7 +1821,7 @@ a, button, input, select, textarea {
         <div class="b-control" style="grid-column:1/-1">
           <label for="dailyLossLimitInput">📉 Daily Loss Limit ($ Amount)</label>
           <div style="display:flex;gap:8px;align-items:center;">
-            <input type="number" id="dailyLossLimitInput" value="50" min="1" max="10000" step="5" style="flex:1;">
+            <input type="number" id="dailyLossLimitInput" value="50" min="1" max="10000" step="1" style="flex:1;">
             <button onclick="requestDailyLossLimitIncrease()" style="padding:6px 12px;background:var(--chrome);border:1px solid var(--border);color:var(--cyan);font-family:'Bungee',display;font-size:9px;border-radius:4px;cursor:pointer;">
               UPDATE LIMIT
             </button>
@@ -1779,6 +1829,7 @@ a, button, input, select, textarea {
           <div class="b-val" id="dailyLossLimitVal" style="color:var(--gold);text-align:left;margin-top:4px;">
             Effective Limit: $50.00 (Default: $50 or 10% balance)
           </div>
+          <div id="safetyLimitMsg" style="font-size:9px;margin-top:4px;min-height:12px;" role="status" aria-live="polite"></div>
           <div id="pendingLimitNote" style="font-size:8px;color:var(--amber);margin-top:4px;display:none;">
             ⏳ Limit increase pending 24-hour delay safety period.
           </div>
@@ -1934,12 +1985,13 @@ function escapeHTML(str) {
 // CONFIG
 // ══════════════════════════════════════════════════════
 const GOOGLE_CLIENT_ID = 'YOUR_GOOGLE_CLIENT_ID.apps.googleusercontent.com';
-// ── Anthropic API Key ──
-// Get yours free at console.anthropic.com — paste it here to enable AI agents
-// Without it the app uses rule-based fallback signals (still trades, just no Claude)
-const ANTHROPIC_API_KEY = ''; // Paste your API key here
-
-function getApiKey(){ return window._userApiKey || ANTHROPIC_API_KEY || ''; }
+// ── LLM proxy session ──
+// P1 Groq build (2026-11-29): the agents no longer call Anthropic
+// directly with a client-side key. They POST to the server's /api/claude
+// proxy (Groq gpt-oss-120b) and prove they are signed in with the session
+// id minted by POST /api/user/signin, stored here after sign-in. No LLM
+// key ever lives in this file.
+function getSessionId(){ try { return localStorage.getItem('ta_session_id') || ''; } catch(e){ return ''; } }
 
 // ── API Circuit Breaker ──
 // After 3 consecutive failures → switches to fallback mode for 60s
@@ -1981,6 +2033,11 @@ const MAX_BOTS = 99;
 // Used when Anthropic API is unavailable or key not set
 // Generates real signals from market data without Claude
 function generateFallbackAgentVote(agentType, contextStr) {
+  // DETERMINISTIC rule-based fallback (ELO build 2026-11-20): this used to
+  // be partly random coin flips on weak signals and on missing data, so the
+  // "AI agents" voted randomly whenever no Claude key was set. A fallback
+  // that guesses is worse than one that says nothing:
+  // strong 24h moves vote with the trend, weak or missing data votes HOLD.
   // Parse 24h change from context string or market cache
   const changeMatch = contextStr && contextStr.match(/24h:\s*([-\d.]+)%/);
   let change24h = changeMatch ? parseFloat(changeMatch[1]) : 0;
@@ -1989,41 +2046,52 @@ function generateFallbackAgentVote(agentType, contextStr) {
     const avg = marketCache.slice(0,5).reduce((s,c)=>s+(c.price_change_percentage_24h||0),0)/5;
     change24h = avg;
   }
-  if(change24h === 0) change24h = (Math.random()-0.45)*8; // slight long bias
 
   const isPositive = change24h > 0;
   const isStrong = Math.abs(change24h) > 3;
   const isVeryStrong = Math.abs(change24h) > 7;
   const baseVote = isPositive ? 'LONG' : 'SHORT';
 
+  // No usable 24h data at all: no signal, not a coin flip.
+  if (change24h === 0) {
+    const hold = (reasoning) => ({ vote: 'HOLD', conviction: 0.5, reasoning });
+    const noData = {
+      momentum: { ...hold('No 24h price data — no signal'), momentum_score: 0 },
+      volatility: { ...hold('No 24h price data — no signal'), regime: 'CHOP', volatility_ok: false },
+      sentiment: { ...hold('No 24h price data — no signal'), divergence: 'neutral' },
+      risk: { ...hold('No 24h price data — no signal'), risk_score: 0.2 }
+    };
+    return noData[agentType] || hold('No signal');
+  }
+
   const votes = {
     momentum: {
-      vote: isStrong ? baseVote : (Math.random()>0.38?'LONG':'SHORT'),
-      conviction: isVeryStrong ? 0.88 : isStrong ? 0.72 : 0.58,
+      vote: isStrong ? baseVote : 'HOLD',
+      conviction: isVeryStrong ? 0.88 : isStrong ? 0.72 : 0.55,
       reasoning: `${Math.abs(change24h).toFixed(1)}% 24h — ${isStrong?'strong':'weak'} signal`,
       momentum_score: Math.max(-1, Math.min(1, change24h/8))
     },
     volatility: {
-      vote: isStrong ? baseVote : (Math.random()>0.42?'LONG':'SHORT'),
+      vote: isStrong ? baseVote : 'HOLD',
       conviction: isStrong ? 0.7 : 0.55,
       reasoning: isVeryStrong?'High momentum regime':isStrong?'Trending':'Choppy',
       regime: isVeryStrong?'TREND':isStrong?'TREND':'CHOP',
       volatility_ok: true
     },
     sentiment: {
-      vote: change24h > 1 ? 'LONG' : change24h < -1 ? 'SHORT' : (Math.random()>0.45?'LONG':'SHORT'),
+      vote: change24h > 1 ? 'LONG' : change24h < -1 ? 'SHORT' : 'HOLD',
       conviction: Math.abs(change24h)>3 ? 0.72 : 0.58,
       reasoning: isPositive ? 'Crowd momentum bullish' : 'Crowd momentum bearish',
       divergence: isStrong ? 'confirming' : 'neutral'
     },
     risk: {
-      vote: currentGas > gasHardCeiling ? 'VETO' : (Math.random()>0.08 ? baseVote : 'HOLD'),
+      vote: currentGas > gasHardCeiling ? 'VETO' : baseVote,
       conviction: 0.75,
       reasoning: currentGas > gasHardCeiling ? `Gas ${currentGas} gwei exceeds ceiling` : 'Risk parameters within limits',
       risk_score: 0.2
     }
   };
-  return votes[agentType] || { vote: Math.random()>0.45?'LONG':'SHORT', conviction:0.6, reasoning:'Market signal detected' };
+  return votes[agentType] || { vote: 'HOLD', conviction: 0.5, reasoning: 'Unknown agent — no signal' };
 }
 
 const EXIT_TIMES = {
@@ -2158,6 +2226,14 @@ function setCrucibleLiveStatus(html) {
 // ── Learning model state ──
 let agentWeights = { mom:1.0, vol:1.0, pol:1.0, sen:1.0, risk:1.0 };
 let agentStats   = { mom:{w:0,t:0}, vol:{w:0,t:0}, pol:{w:0,t:0}, sen:{w:0,t:0}, risk:{w:0,t:0} };
+// Evolution genomes (audit §8.6, Phase 6 evolution half): the per-agent
+// evolvable parameters the server's EvolutionService owns — conviction
+// floors and per-agent learn rates. agentWeights above carries the
+// weight gene. Defaults are neutral (floor 0.5, learn rate 0.15), so
+// with no evolution state the app behaves exactly as before. Applied
+// from the server's evolution summary (applyEvolutionGenomes); the risk
+// agent never has a genome — it is the safety veto.
+let agentGenomes = { mom:null, vol:null, pol:null, sen:null, risk:null };
 let strategyRegimeMatrix = {};
 let learningGeneration = 0;
 let learningLog = [];
@@ -2178,6 +2254,12 @@ const TOKENS=[
 const METHODS_V1=[
   {e:'📈',l:'SPOT ↑'},{e:'📉',l:'SPOT ↓'},{e:'🌾',l:'YIELD'},
   {e:'🎯',l:'PERP ↑'},{e:'🎯',l:'PERP ↓'},{e:'🧠',l:'HOLD'},
+];
+// Reel 3 symbols: the consensus verdict — what the agents actually decided.
+// NOT a repeat of the token (the old reel 3 pool was TOKENS.slice(0,6),
+// landing on a token emoji that meant nothing).
+const VERDICT_SYMBOLS=[
+  {e:'📈',l:'LONG'},{e:'📉',l:'SHORT'},{e:'🧠',l:'HOLD'},
 ];
 const TICKERS=[
   '📡 SCANNING LIVE PRICES…','🧠 AGENTS DELIBERATING…','⏱ MONITORING EXIT WINDOW…',
@@ -2255,14 +2337,50 @@ async function getMarketData() {
 // ══════════════════════════════════════════════════════
 // HARDENED COST MODEL
 // ══════════════════════════════════════════════════════
-function computeCosts(method, bet, volumeUsd, multiplier=1.0) {
+// Phase 2 — LIVE FUNDING RATES (replaces the old hardcoded proxy).
+// The server's data feeds publish real perps funding rates at
+// GET /api/market/snapshot/:symbol (OKX / Hyperliquid, no key). This cache
+// refreshes BTC/ETH/SOL every 5 minutes. Until a fresh rate is loaded for
+// a symbol, funding is null and flagged unavailable — never the old
+// bet * 0.00001 proxy. Rates are quoted per funding period (8h on OKX, 1h
+// on Hyperliquid), so the cost charged is the pro-rata share for the
+// position's hold time.
+const liveFundingRates = {}; // symbol -> { rate, perHours, fetchedAt }
+async function refreshLiveFunding() {
+  for (const sym of ['BTC', 'ETH', 'SOL']) {
+    try {
+      const r = await fetch('/api/market/snapshot/' + sym);
+      const j = await r.json();
+      const f = j && j.snapshot && j.snapshot.funding;
+      if (f && f.status === 'fresh' && f.value && typeof f.value.rate === 'number') {
+        liveFundingRates[sym] = { rate: f.value.rate, perHours: f.value.per === '1h' ? 1 : 8, fetchedAt: f.fetchedAt || Date.now() };
+      }
+    } catch (e) { /* unavailable — funding stays null, flagged below */ }
+  }
+}
+setInterval(refreshLiveFunding, 5 * 60 * 1000);
+refreshLiveFunding();
+
+function computeCosts(method, bet, volumeUsd, multiplier=1.0, symbol, holdMs) {
 const gasBase = 0.00025; // $0.00025 for $1 bet (optimized DEX)
   const slippagePct = Math.max(0.0001, Math.min(0.1, Math.sqrt(bet/(volumeUsd||1e9)) * 2));
   const slippageCost = bet * slippagePct / 100;
   // Spread cost (fixed bps - realistic for DEXs/CEXs)
   const spreadCost = 0.0003; // $0.0003 spread for $1 bet
-  // Funding rate proxy for perps (tiny for micro trades)
-  const fundingCost = method.includes('PERP') ? bet * 0.00001 : 0;
+  // Phase 2: funding is the LIVE rate for the symbol, charged pro-rata for
+  // the hold — or null when no fresh rate is loaded. The old hardcoded
+  // bet * 0.00001 proxy is gone.
+  let fundingCost = 0, fundingAvailable = false, fundingRate = null;
+  if (method.includes('PERP')) {
+    const key = String(symbol || 'BTC').toUpperCase() === 'WETH' ? 'ETH' : String(symbol || 'BTC').toUpperCase();
+    const fund = liveFundingRates[key];
+    if (fund && (Date.now() - fund.fetchedAt) < 30 * 60 * 1000) {
+      fundingAvailable = true;
+      fundingRate = fund.rate;
+      const hold = (typeof holdMs === 'number' && holdMs > 0) ? holdMs : 0;
+      fundingCost = bet * fund.rate * (hold / (fund.perHours * 3600 * 1000));
+    }
+  }
   const totalRaw = gasBase + slippageCost + spreadCost + fundingCost;
 
   // SAFETY: Cap costs at 50% of bet to prevent guaranteed losses
@@ -2273,7 +2391,9 @@ const gasBase = 0.00025; // $0.00025 for $1 bet (optimized DEX)
     slippagePct,
     slippage: slippageCost * multiplier,
     spread: spreadCost * multiplier,
-    funding: fundingCost * multiplier,
+    funding: fundingAvailable ? fundingCost * multiplier : null,
+    fundingAvailable,
+    fundingRate,
     total: totalCost
   };
 }
@@ -2283,8 +2403,8 @@ const gasBase = 0.00025; // $0.00025 for $1 bet (optimized DEX)
 // Each trade auto-computes what random / always-long / momentum would do
 // with identical entry price, hold time, costs
 // ══════════════════════════════════════════════════════
-function computeBaselines(entryPrice, exitPrice, bet, method, volumeUsd, priceChangePct15m) {
-  const costs = computeCosts(method, bet, volumeUsd, 1.0);
+function computeBaselines(entryPrice, exitPrice, bet, method, volumeUsd, priceChangePct15m, symbol, holdMs) {
+  const costs = computeCosts(method, bet, volumeUsd, 1.0, symbol, holdMs);
   const priceDelta = (exitPrice - entryPrice) / entryPrice;
 
   // Random: coin flip direction
@@ -2304,7 +2424,11 @@ function computeBaselines(entryPrice, exitPrice, bet, method, volumeUsd, priceCh
 // ══════════════════════════════════════════════════════
 // POSITION LIFECYCLE
 // ══════════════════════════════════════════════════════
-async function openPosition(bot, decision, entryPrice, bet, volumeUsd, priceChangePct15m, onchain) {
+async function openPosition(bot, decision, entryPrice, bet, volumeUsd, priceChangePct15m, onchain, positionId) {
+  // HOLD never opens a position (ELO build 2026-11-20). Defence in depth
+  // behind the spinBot skip: a zero-duration HOLD "trade" used to open and
+  // instantly close, polluting the trade log and the learning counts.
+  if (decision && decision.method === 'HOLD') return null;
   // CRITICAL: Check if sufficient balance exists before opening trade
   if(balance < bet) {
     const tick=document.getElementById('mtick-'+bot.id);
@@ -2315,11 +2439,11 @@ async function openPosition(bot, decision, entryPrice, bet, volumeUsd, priceChan
     return null;
   }
 
-  const costs = computeCosts(decision.method, bet, volumeUsd);
+  const costs = computeCosts(decision.method, bet, volumeUsd, 1.0, bot.token, EXIT_TIMES[decision.method]);
   const isShort = decision.method.includes('SHORT');
 
   const pos = {
-    id: Date.now()+Math.random(), botId:bot.id,
+    id: positionId || Date.now()+Math.random(), botId:bot.id,
     token:decision.token, method:decision.method,
     direction: isShort?'short':'long',
     entryPrice, bet, volumeUsd,
@@ -2397,31 +2521,33 @@ async function openPosition(bot, decision, entryPrice, bet, volumeUsd, priceChan
   // without this the ledger sat at "No trades yet" the whole session even
   // though positions were open and ticking.
   addToLog(pos);
+  updateBotPnl(bot); // refresh the card's open-stake title on open, not only on close
   // Time exit: SL/TP alone can leave a position open for weeks (defaults are
   // −20%/+50%), pinning the bet and freezing the log at OPEN. A position that
-  // is still open at exitTime closes at the live quote then. The exitTime
-  // countdown in the header already advertises this window, so behaviour
-  // matches display. Missed quotes retry (same rule as checkExit) rather than
-  // force-closing at a stale price.
-  pos.exitTimer = setTimeout(async () => {
+  // is still open at exitTime closes at the live quote then. The overlay
+  // counts DOWN to that moment, so behaviour matches display. A missed quote
+  // re-arms the timer every 30s until the feed returns — it never stale-
+  // closes and never drops the close. (Walkthrough 2026-12-01: the old
+  // one-shot retry meant one failed quote at expiry lost the time-exit
+  // forever, and a 5-minute tour therefore saw zero closes.)
+  pos.exitTimer = setTimeout(async function timeExit(){
     if(pos.status !== 'open') return;
     const exitPrice = await getLivePrice(pos.token);
     if(exitPrice == null){ // transient feed failure: retry, never stale-close
-      pos.exitTimer = setTimeout(() => { if(pos.status==='open') checkExit(pos, bot); }, 30000);
+      pos.exitTimer = setTimeout(timeExit, 30000);
       return;
     }
     pos._earlyExitReason = 'TIME +' + Math.round((pos.exitDuration||0)/60000) + 'm';
     checkExit(pos, bot);
   }, pos.exitDuration || EXIT_TIMES[decision.method] || 6*60000);
-  // NOTE: the timer is an ELAPSED-TIME display only.
-  //
-  // This used to be a forced exit:
-  //   setTimeout(()=>checkExit(pos,bot), EXIT_TIMES[decision.method]);
-  // which closed every position once its clock ran out, regardless of P&L.
-  // A trade now ends only on its own terms: stop-loss, take-profit, or a
-  // manual close. The countdown below therefore counts UP from open and can
-  // never "time out", and pos.exitTime is set per position at open (index.html
-  // ~2026) so each new trade starts a fresh clock.
+  // NOTE: the timer above IS a forced exit at exitTime — it closes the
+  // position at the live quote once its clock runs out. (An older NOTE here
+  // claimed it was an elapsed-time display only and that a trade ends only
+  // on SL/TP or a manual close; that was stale — the timer has force-closed
+  // since the time-exit was added, and the manual CLOSE NOW button on the
+  // open-trade overlay is the manual close.) The countdown in the overlay
+  // counts DOWN to exitTime, and pos.exitTime is set per position at open
+  // (index.html ~2026) so each new trade starts a fresh clock.
   startLivePnlTicker(pos, bot);
   return pos;
 }
@@ -2438,7 +2564,7 @@ function startLivePnlTicker(pos, bot) {
       const delta=pos.direction==='long'?(p-pos.entryPrice)/pos.entryPrice:(pos.entryPrice-p)/pos.entryPrice;
       const net=pos.bet*delta-pos.costs.total;
       if(pnlEl){
-        const pnlStr = (net>=0?'+':'')+fmtUSD(net,2);
+        const pnlStr = (net>=0?'+':'')+fmtSmallUsd(net);
         // Optimization: Dirty-check P&L value to avoid redundant DOM writes and animation restarts
         if (pnlStr !== pos._lastPnlStr) {
           pnlEl.textContent=pnlStr;
@@ -2471,18 +2597,18 @@ function startLivePnlTicker(pos, bot) {
       }
     }
     if(timerEl){
-      // Elapsed time since the position opened. This previously counted DOWN
-      // to pos.exitTime and clamped at 0:00, so every open trade ended up
-      // showing a dead "0:00" once its clock ran out. Counting up cannot
-      // expire, and pos.openedAt is set per position, so each new trade gets a
-      // fresh clock.
-      const openedAt = pos.openedAt || pos.entryTime || Date.now();
-      const el2 = Math.max(0, Date.now() - openedAt);
-      const m=Math.floor(el2/60000),s=Math.floor((el2%60000)/1000);
+      // Countdown to the time-exit: the timer DOES force-close at exitTime
+      // (see openPosition), so the overlay shows time remaining, not elapsed
+      // time. Counting up previously left every open trade showing a dead
+      // "0:00" once its clock ran out, because nothing had closed it.
+      const rem=Math.max(0,(pos.exitTime||Date.now())-Date.now());
+      const m=Math.floor(rem/60000),s=Math.floor((rem%60000)/1000);
       // Optimization: Use passed bot reference instead of bots.find(O(N))
       const slLabel=bot&&(bot.stopLossPct||bot.takeProfitPct)
         ?` · SL${bot.stopLossPct?` −${bot.stopLossPct}%`:'—'} TP${bot.takeProfitPct?` +${bot.takeProfitPct}%`:'—'}`:'';
-      timerEl.textContent=`Open ${m}:${s.toString().padStart(2,'0')}${slLabel}`;
+      timerEl.textContent=rem>0
+        ?`Closes in ${m}:${s.toString().padStart(2,'0')}${slLabel}`
+        :`Closing…${slLabel}`;
     }
     // Optimization: updateLiveBalance() moved to _tickHeader (500ms) to avoid DOM churn when multiple positions tick
     if(pos.status==='open') setTimeout(tick,2000);  // Increased frequency: 5s → 2s
@@ -2491,7 +2617,7 @@ function startLivePnlTicker(pos, bot) {
 }
 
 let _balanceUpdatePending = false;
-let _lastDisplayBal = -1, _lastDisplayPnl = -1, _lastUnrealised = -1;
+let _lastDisplayBal = -1, _lastDisplayPnl = -1, _lastUnrealised = -1, _lastReserved = -1;
 
 function updateLiveBalance(){
   if (_balanceUpdatePending) return;
@@ -2500,11 +2626,17 @@ function updateLiveBalance(){
   requestAnimationFrame(() => {
     // Realised balance + sum of all live unrealised positions
     const unrealised=openPositions.reduce((sum,p)=>sum+(p.livePnl||0),0);
+    // Stakes pinned in open positions: the balance falls by this much the
+    // moment trades open and it comes back (plus P&L) when they close.
+    // Showing it is what makes the header reconcile — a $50.00 balance
+    // reading $33.79 with every trade at −$0.00 P&L is exactly $16.21 of
+    // open stakes, not lost money.
+    const reserved=openPositions.reduce((sum,p)=>sum+(p.bet||0),0);
     const displayBalance=balance+unrealised;
     const displayPnl=totalPnl+unrealised;
 
     // Optimization: Skip DOM updates if values haven't changed
-    if (displayBalance === _lastDisplayBal && displayPnl === _lastDisplayPnl && unrealised === _lastUnrealised) {
+    if (displayBalance === _lastDisplayBal && displayPnl === _lastDisplayPnl && unrealised === _lastUnrealised && reserved === _lastReserved) {
       _balanceUpdatePending = false;
       return;
     }
@@ -2513,33 +2645,37 @@ function updateLiveBalance(){
     const pnlEl=document.getElementById('ghPnl');
     if(balEl){
       balEl.textContent=fmtUSD(displayBalance,2);
-      balEl.title=`Realised: ${fmtUSD(balance, 2)} | Unrealised: ${fmtUSD(unrealised, 2)}`;
+      balEl.title=`Realised: ${fmtUSD(balance, 2)} | Reserved in open trades: ${fmtUSD(reserved, 2)} | Unrealised: ${fmtUSD(unrealised, 2)}`;
       // Flash gold when unrealised is active
       balEl.style.color=unrealised>0?'var(--green)':unrealised<0?'var(--hot)':'var(--gold)';
     }
     if(pnlEl){
-      pnlEl.textContent=(displayPnl>=0?'+':'')+fmtUSD(displayPnl,2)+(unrealised!==0?' (live)':' today');
+      pnlEl.textContent=(displayPnl>=0?'+':'')+fmtSmallUsd(displayPnl)+(unrealised!==0?' (live)':' today')+(reserved>0?` · ${fmtUSD(reserved,2)} in open trades`:'');
       pnlEl.className='gh-pnl '+(displayPnl>=0?'pnl-pos':'pnl-neg');
     }
 
     _lastDisplayBal = displayBalance;
     _lastDisplayPnl = displayPnl;
     _lastUnrealised = unrealised;
+    _lastReserved = reserved;
     _balanceUpdatePending = false;
   });
 }
 
 async function checkExit(pos, bot) {
-  if(pos.status!=='open') return;
+  if(pos.status!=='open'||pos._closing) return;
+  // Single-flight: the time-exit timer and the SL/TP ticker can both fire
+  // on the same position while the first close is still awaiting a price.
+  // Without this the same trade closed twice — balance credited twice, ELO
+  // fed twice, and the ledger upsert hid it. Set BEFORE the first await.
+  pos._closing=true;
   const exitPrice=await getLivePrice(pos.token);
-  // A missing quote is NOT a reason to end the trade.
-  //
-  // This used to schedule `setTimeout(() => checkExit(pos, bot), 30000)`,
-  // which re-entered checkExit and force-closed the position 30s after a
-  // transient price-feed failure - a silent "timed out" exit. Nothing here is
-  // scheduled: the live ticker already re-checks stop-loss and take-profit
-  // every 2s, so a failed quote simply resolves on the next tick.
-  if(!exitPrice) return;
+  // A missing quote is NOT a reason to end the trade, and it must not lose
+  // the close either: clear the single-flight flag so the next tick or the
+  // re-armed time-exit can try again. The time-exit timer (openPosition)
+  // re-arms itself every 30s until a quote returns, so a transient feed
+  // failure delays the close instead of dropping it.
+  if(!exitPrice){ pos._closing=false; return; }
 
   pos.exitPrice=exitPrice; pos.status='closed'; pos.closedAt=Date.now();
   if(pos.exitTimer){ clearTimeout(pos.exitTimer); pos.exitTimer=null; }
@@ -2552,14 +2688,21 @@ async function checkExit(pos, bot) {
   pos.isWin=pos.netPnl>0;
 
   // Compute shadow baselines
-  pos.baselines=computeBaselines(pos.entryPrice,exitPrice,pos.bet,pos.method,pos.volumeUsd,pos.priceChangePct15m);
+  pos.baselines=computeBaselines(pos.entryPrice,exitPrice,pos.bet,pos.method,pos.volumeUsd,pos.priceChangePct15m,pos.token,pos.exitDuration);
   Object.keys(pos.baselines).forEach(k=>{ if(k!=='cash') baselines[k].trades.push(pos.baselines[k]); });
 
   // Track agent performance for quant report
   if(pos.ensemble) trackAgentPerformance(pos.ensemble, pos.isWin);
 
-  // Self-learning: update weights from this trade outcome
+  // Self-learning: update weights from this trade outcome. Snapshot ELO
+  // ratings around it so the result card can show the actual movement
+  // this trade caused (the machine used to show no learning at all).
+  const eloBefore = readEloRatings();
   learnFromTrade(pos);
+  pos.eloDelta = eloDelta(eloBefore, readEloRatings());
+  pos.eloGeneration = (typeof getEloState === 'function')
+    ? (getEloState().generation || 0) : 0;
+  updateMachineElo();
 
   // Return the bet amount plus the net profit/loss
   balance += pos.bet + pos.netPnl;
@@ -2579,7 +2722,7 @@ async function checkExit(pos, bot) {
   const card=document.getElementById('bot-'+pos.botId);
   if(card&&!openPositions.find(p=>p.botId===pos.botId)) card.classList.remove('has-open');
 
-  updateGlobalBalance(); updateBotPnl(bot); updateQuantReport(); updateOpenCount();
+  updateGlobalBalance(); updateBotPnl(bot); updateQuantReport(); updateOpenCount(); updateMatrix();
   showExitResult(pos,bot); addToLog(pos);
 
   // ── ACOUSTIC CORE on trade close ──
@@ -2603,6 +2746,18 @@ async function checkExit(pos, bot) {
   if(crucibleMode&&pos.method!=='HOLD'){ crucibleCount++; updateCrucible(); }
 }
 
+// Manual close (walkthrough 2026-12-01): the old NOTE claimed a trade ends
+// on "a manual close", but no such control existed. The CLOSE NOW button on
+// the open-trade overlay calls this; it closes at the live quote like any
+// other exit, so ELO/evolution still learn from it.
+function closePositionNow(botId){
+  const pos=openPositions.find(p=>p.botId===botId&&p.status==='open');
+  if(!pos) return;
+  const bot=bots.find(b=>b.id===botId);
+  pos._earlyExitReason='MANUAL';
+  checkExit(pos,bot);
+}
+
 function showOpenOverlay(botId, pos) {
   const ov=document.getElementById('opOverlay-'+botId);
   if(!ov) return;
@@ -2611,8 +2766,8 @@ function showOpenOverlay(botId, pos) {
   setVal('opEntry-'+botId,'Entry: '+fmtUSD(pos.entryPrice, pos.entryPrice<1?6:2));
   const el=document.getElementById('opLivePnl-'+botId); if(el){el.textContent='…';el.className='op-live-pnl pend';}
   const exitM=Math.round(pos.exitDuration/60000);
-  setVal('opTimer-'+botId,`Open 0:00`);
-  setVal('opExit-'+botId,`−${fmtUSD(pos.costs.total, 2)} gas+slip+spread`);
+  setVal('opTimer-'+botId,`Closes in ${exitM}:00`);
+  setVal('opExit-'+botId,`−${fmtSmallUsd(pos.costs.total)} gas+slip+spread`);
   ov.classList.add('show');
 }
 
@@ -2638,8 +2793,12 @@ function showExitResult(pos, bot) {
   detEl.innerHTML=
     `${escapeHTML(pos.method)} · ${escapeHTML(pos.token)} (${escapeHTML(pos.direction)}) <span class="regime-badge regime-${escapeHTML(pos.regime||'chop').toLowerCase()}">${escapeHTML(pos.regime||'?')}</span><br>`+
     `${fmtUSD(pos.entryPrice, pos.entryPrice<1?5:2)} → ${fmtUSD(pos.exitPrice, pos.exitPrice<1?5:2)} (${pricePct}%)<br>`+
-    `<span style="color:#555">Gas ${fmtUSD(pos.costs.gas, 2)} · Slip ${pos.costs.slippagePct.toFixed(2)}% · Spread ${fmtUSD(pos.costs.spread, 2)}</span>`+
-    (pos.polSignal&&pos.polSignal.signal!=='NEUTRAL'?`<br><span style="color:#888;font-size:7px">🏛️ Pol: ${escapeHTML(pos.polSignal.reasoning)}</span>`:'');
+    `<span style="color:#555">Gas ${fmtUSD(pos.costs.gas, 2)} · Slip ${pos.costs.slippagePct.toFixed(2)}% · Spread ${fmtUSD(pos.costs.spread, 2)}${pos.method.includes('PERP') ? ` · Funding ${pos.costs.fundingAvailable ? fmtUSD(pos.costs.funding, 2) : 'n/a'}` : ''}</span>`+
+    (pos.polSignal&&pos.polSignal.signal!=='NEUTRAL'?`<br><span style="color:#888;font-size:7px">🏛️ Pol: ${escapeHTML(pos.polSignal.reasoning)}</span>`:'')+
+    // Truthful close reason + ELO movement: the card used to show only the
+    // P&L, so the learning the trade caused was invisible on the machine.
+    `<br><span style="color:#888">Closed: ${escapeHTML(pos._earlyExitReason||'—')}</span>`+
+    (pos.eloDelta?`<br><span style="color:var(--blue)">ELO Δ ${Object.entries(pos.eloDelta).map(([k,v])=>`${k.toUpperCase()} ${v>0?'+':''}${v}`).join(' · ')}</span> · GEN ${pos.eloGeneration||0}`:'');
 
   // Baseline comparison on result card
   const bl=pos.baselines;
@@ -2657,6 +2816,12 @@ function showExitResult(pos, bot) {
     blEl.style.color=better.length?'var(--green)':'var(--hot)';
   }
   rEl.classList.add('show');
+  // Auto-hide: the result used to sit on the machine until CLOSE or the
+  // next spin, so a stale WIN/LOSS stayed visible long after the trade.
+  // The per-element timer is cleared on each new result, so a fresh close
+  // is never hidden early by an older trade's timer.
+  if(rEl._hideTimer) clearTimeout(rEl._hideTimer);
+  rEl._hideTimer=setTimeout(()=>{ rEl.classList.remove('show'); }, 45000);
   // Updates the row written when this position opened, rather than adding a
   // second one for the same trade.
   saveTradeLogToDb(pos, 'close');
@@ -3662,9 +3827,10 @@ function togglePanel(name){
   navBtn?.classList.toggle('open', isOpen);
   toggle.textContent=isOpen?'▴ HIDE':'▼ '+(name==='quant'?'EXPAND':'CONFIGURE');
   if(name==='quant'&&isOpen){ updateQuantReport(); setTimeout(drawEquityCurve,50); }
-  if(name==='elo'&&isOpen){ if(typeof renderEloArena === 'function') renderEloArena(); }
+  if(name==='elo'&&isOpen){ if(typeof renderEloArena === 'function') renderEloArena(); if(typeof renderGlobalLeaderboard === 'function') renderGlobalLeaderboard(); }
   if(name==='task'&&isOpen){ if(typeof renderTaskCenter === 'function') renderTaskCenter(); }
   if(name==='staff'&&isOpen){ if(typeof renderStaffPanel === 'function') renderStaffPanel(); }
+  if(name==='safety'&&isOpen){ if(typeof refreshSafetyState === 'function') refreshSafetyState().then(()=>updateSafetyControlsUI()); }
 }
 function updateBreakers() {
   gasHardCeiling=parseInt(document.getElementById('gasHard')?.value)||50;
@@ -3694,17 +3860,111 @@ function checkGlobalBreakers() {
   if(totalPnl<=-(startBalance*drawdownPct/100)){ s.textContent='📉 DRAWDOWN KILL'; s.className='breaker-status bs-stop'; return; }
   s.textContent='ALL CLEAR'; s.className='breaker-status bs-ok';
 }
+// ── Safety Controls — server-backed state (UI fixes 2026-12-01) ──
+// The panel used to read a `tradingEngine` global that was never loaded,
+// so every control was dead. State now lives on the server, per address
+// (POST/GET /api/user/safety/:address, session + owner bound), and is
+// cached here. refreshSafetyState() re-reads it on init, when the panel
+// opens, after every mutation, and at most once a minute from the
+// 10-second session-warning tick.
+let safetyStateCache = null;
+let safetyStateFetchedAt = 0;
+let lastSafetyHitPostedAt = 0;
+
+function safetyApiAddress() {
+  return (typeof getCurrentUserAddress === 'function' && getCurrentUserAddress()) || null;
+}
+
+async function refreshSafetyState() {
+  const addr = safetyApiAddress();
+  if (!addr || !getSessionId()) return null;
+  try {
+    const res = await fetch('/api/user/safety/' + encodeURIComponent(addr), {
+      headers: { 'x-session-id': getSessionId() }
+    });
+    const d = await res.json();
+    if (d && d.success && d.safety) {
+      safetyStateCache = d.safety;
+      safetyStateFetchedAt = Date.now();
+      return safetyStateCache;
+    }
+  } catch (e) { /* offline / server down: keep the last cached state */ }
+  // Back off a minute even on failure, so a dead server is not polled
+  // every 10 seconds by the session-warning tick.
+  safetyStateFetchedAt = Date.now();
+  return safetyStateCache;
+}
+
+function getEffectiveSafetyLimit() {
+  return (safetyStateCache && typeof safetyStateCache.effectiveLimit === 'number')
+    ? safetyStateCache.effectiveLimit : 50;
+}
+
+function safetyCoolingActive() {
+  return !!(safetyStateCache && safetyStateCache.coolingUntil && Date.now() < safetyStateCache.coolingUntil);
+}
+
+async function postSafetyAction(action, body) {
+  const addr = safetyApiAddress();
+  if (!addr || !getSessionId()) {
+    showToast('Please sign in first', 'error');
+    return null;
+  }
+  try {
+    const res = await fetch('/api/user/safety/' + encodeURIComponent(addr), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-session-id': getSessionId() },
+      body: JSON.stringify(Object.assign({ action: action }, body || {}))
+    });
+    const d = await res.json();
+    if (d && d.success && d.safety) {
+      safetyStateCache = d.safety;
+      safetyStateFetchedAt = Date.now();
+      return d;
+    }
+    return d || { success: false, error: 'Request failed' };
+  } catch (e) {
+    showToast('Safety controls unavailable — check your connection.', 'error');
+    return null;
+  }
+}
+
+function recordSafetyLossHit() {
+  // Throttle: the server dedupes hits within an hour anyway, but a
+  // blocked spin every few seconds should not POST every time.
+  if (Date.now() - lastSafetyHitPostedAt < 60000) return;
+  lastSafetyHitPostedAt = Date.now();
+  postSafetyAction('recordLossLimitHit', {}).then(() => updateSafetyControlsUI());
+}
+
+function pauseAllBotsLocally() {
+  bots.forEach(b => { b.auto = false; if (b.autoTimer) clearTimeout(b.autoTimer); });
+  _ghAutoOn = false;
+  const ghBtn = document.getElementById('ghAutoBtn');
+  if (ghBtn) { ghBtn.textContent = 'AUTO'; ghBtn.classList.remove('on'); }
+  bots.forEach(b => {
+    const btn = document.getElementById('mauto-' + b.id), card = document.getElementById('bot-' + b.id);
+    if (btn) { btn.textContent = 'AUTO'; btn.classList.remove('on'); }
+    if (card) card.classList.remove('auto-on');
+  });
+}
+
 function isGlobalBlocked() {
   if(globalKilled) return{blocked:true,reason:'EMERGENCY STOP'};
   if(currentGas>gasHardCeiling) return{blocked:true,reason:`GAS: ${currentGas} GWEI`};
   if(totalPnl<=-(startBalance*drawdownPct/100)) return{blocked:true,reason:'DAILY DRAWDOWN KILL'};
 
-  // Engine-level Safety Controls Guard
-  if (typeof tradingEngine !== 'undefined' && tradingEngine.safetyControls) {
-    const safety = tradingEngine.safetyControls.isTradeExecutionBlocked(totalPnl, startBalance);
-    if (safety.blocked) {
-      return { blocked: true, reason: `SAFETY CONTROLS: ${safety.reason}` };
-    }
+  // Safety Controls (server-backed, per address). Cooling-off blocks
+  // first; otherwise a session net P&L at or below the negative
+  // effective daily loss limit blocks, and the hit is recorded so the
+  // server can escalate (2 hits in 7 days → 7-day cool-off).
+  if (safetyCoolingActive()) {
+    return { blocked: true, reason: 'SAFETY CONTROLS: ' + (safetyStateCache.coolingReason || 'COOLING_OFF') };
+  }
+  const effLimit = getEffectiveSafetyLimit();
+  if (totalPnl <= -effLimit) {
+    recordSafetyLossHit();
+    return { blocked: true, reason: 'SAFETY CONTROLS: DAILY_LOSS_LIMIT' };
   }
 
   return{blocked:false};
@@ -3716,62 +3976,79 @@ function isGlobalBlocked() {
 let sessionStartTime = Date.now();
 let sessionWarningsFired = new Set();
 
-function requestDailyLossLimitIncrease() {
+async function requestDailyLossLimitIncrease() {
   const inp = document.getElementById('dailyLossLimitInput');
   const val = parseFloat(inp?.value);
-  if (isNaN(val) || val <= 0) return;
+  // Persistent inline feedback next to the limit (walkthrough 2026-12-01):
+  // submitting the limit used to show nothing at all on the old build, and
+  // locally the success path was a modal alert while the silent returns
+  // (bad input, no session, failed request) showed nothing.
+  const msgEl = document.getElementById('safetyLimitMsg');
+  const say = (msg, ok) => { if (msgEl) { msgEl.textContent = msg; msgEl.style.color = ok ? 'var(--green)' : 'var(--hot)'; } };
+  if (isNaN(val) || val <= 0) { say('Enter a daily loss limit greater than $0.', false); return; }
+  if (val === getEffectiveSafetyLimit()) { say(`Daily loss limit is already $${val.toFixed(2)} — no change.`, true); return; }
 
-  if (typeof tradingEngine !== 'undefined' && tradingEngine.safetyControls) {
-    const res = tradingEngine.safetyControls.requestLimitIncrease(val);
-    updateSafetyControlsUI();
-    if (res.immediate) {
-      alert(`Daily loss limit updated to ${fmtUSD(val, 2)}.`);
+  const d = await postSafetyAction('requestLimitIncrease', { newLimit: val });
+  if (!d) { say('Could not reach Safety Controls — sign in and try again.', false); return; }
+  updateSafetyControlsUI();
+  if (d.success) {
+    if (d.immediate) {
+      say(`Daily loss limit updated to $${val.toFixed(2)}.`, true);
     } else {
-      alert(`Daily loss limit increase to ${fmtUSD(val, 2)} requested. Enforcing 24-hour delay. Increases take effect in 24 hours.`);
+      say(`Daily loss limit increase to $${val.toFixed(2)} requested. Enforcing 24-hour delay — it takes effect in 24 hours.`, true);
     }
+  } else {
+    say(d.error || 'Could not update the daily loss limit.', false);
   }
 }
 
-function triggerTakeABreak(hours = 24) {
-  if (typeof tradingEngine !== 'undefined' && tradingEngine.safetyControls) {
-    tradingEngine.safetyControls.triggerTakeABreak(hours);
-    updateSafetyControlsUI();
-    if (typeof globalKill === 'function') {
-      // Pause active bots
-      bots.forEach(b => { b.auto = false; if (b.autoTimer) clearTimeout(b.autoTimer); });
-      _ghAutoOn = false;
-      const ghBtn = document.getElementById('ghAutoBtn');
-      if (ghBtn) { ghBtn.textContent = 'AUTO'; ghBtn.classList.remove('on'); }
-    }
+async function triggerTakeABreak(hours = 24) {
+  const d = await postSafetyAction('triggerTakeABreak', { durationHours: hours });
+  if (!d || !d.success) {
+    if (d && d.error) alert(d.error);
+    return;
   }
+  updateSafetyControlsUI();
+  // Pause active bots locally AND on the server: the cooling-off is
+  // persisted per address, so a reload still finds trading paused, and
+  // the swap path refuses trades for this address until it expires.
+  pauseAllBotsLocally();
+  if (typeof syncFleetToAutonomousWorker === 'function') syncFleetToAutonomousWorker();
 }
 
-function overrideCoolingOff() {
-  if (typeof tradingEngine !== 'undefined' && tradingEngine.safetyControls) {
-    const sc = tradingEngine.safetyControls;
-    if (sc.coolingEscalated) {
-      alert('Override disabled: Safety Controls escalated 7-day cool-off due to multiple loss limit breaches in 7 days.');
-      return;
-    }
-    sc.coolingUntil = 0;
-    sc.coolingReason = null;
-    updateSafetyControlsUI();
+async function overrideCoolingOff() {
+  const d = await postSafetyAction('overrideCoolingOff', {});
+  if (!d) return;
+  if (!d.success) {
+    alert(d.error || 'Override disabled: Safety Controls escalated 7-day cool-off due to multiple loss limit breaches in 7 days.');
+    return;
   }
+  updateSafetyControlsUI();
 }
 
 function updateSafetyControlsUI() {
-  if (typeof tradingEngine === 'undefined' || !tradingEngine.safetyControls) return;
-  const sc = tradingEngine.safetyControls;
-  const effLimit = sc.getEffectiveDailyLossLimit(startBalance);
+  // Refresh from the server at most once a minute (this runs on the
+  // 10-second session-warning tick, so a due pending increase applies
+  // without hammering the endpoint).
+  if (Date.now() - safetyStateFetchedAt > 60000) refreshSafetyState().then(() => renderSafetyControlsUI());
+  renderSafetyControlsUI();
+}
+
+function renderSafetyControlsUI() {
+  const sc = safetyStateCache;
+  const effLimit = getEffectiveSafetyLimit();
 
   const valEl = document.getElementById('dailyLossLimitVal');
-  if (valEl) valEl.textContent = `Effective Limit: ${fmtUSD(effLimit, 2)} (Default: $50 or 10% balance)`;
+  // The limit is USD (it gates totalPnl, which is USD), so render it as a
+  // plain $ amount. fmtUSD() converts USD→AUD and showed ~A$76 for a $50
+  // limit — the same double-conversion family as the bus footer.
+  if (valEl) valEl.textContent = `Effective Limit: $${effLimit.toFixed(2)} (Default: $50 or 10% balance)`;
 
   const pendingNote = document.getElementById('pendingLimitNote');
   if (pendingNote) {
-    if (sc.pendingLossLimit !== null && Date.now() < sc.limitIncreaseEffectiveAt) {
+    if (sc && sc.pendingLossLimit !== null && Date.now() < sc.limitIncreaseEffectiveAt) {
       const remHours = Math.ceil((sc.limitIncreaseEffectiveAt - Date.now()) / 3600000);
-      pendingNote.textContent = `⏳ Increase to ${fmtUSD(sc.pendingLossLimit, 2)} pending 24-hour safety delay (~${remHours}h remaining).`;
+      pendingNote.textContent = `⏳ Increase to $${sc.pendingLossLimit.toFixed(2)} pending 24-hour safety delay (~${remHours}h remaining).`;
       pendingNote.style.display = 'block';
     } else {
       pendingNote.style.display = 'none';
@@ -3783,7 +4060,7 @@ function updateSafetyControlsUI() {
   const text = document.getElementById('coolingStatusText');
   const overrideBtn = document.getElementById('coolingOverrideBtn');
 
-  if (Date.now() < sc.coolingUntil) {
+  if (sc && Date.now() < sc.coolingUntil) {
     const remMins = Math.ceil((sc.coolingUntil - Date.now()) / 60000);
     const remHours = (remMins / 60).toFixed(1);
     if (statusBadge) { statusBadge.textContent = 'PAUSED (COOLING OFF)'; statusBadge.className = 'breaker-status bs-stop'; }
@@ -4266,6 +4543,7 @@ window.TA_onWalletDisconnected = function(reason) {
   localStorage.removeItem('ta_wallet_address');
   localStorage.removeItem('ta_provider');
   localStorage.removeItem('ta_session_provider');
+  localStorage.removeItem('ta_session_id');
   const el = document.getElementById('walletChainValue');
   if (el) el.style.display = 'none';
   const syncEl = document.getElementById('walletSyncStatus');
@@ -4330,7 +4608,7 @@ window.TA_onWalletAccountChanged = function(address) {
  * Fail-closed to paper: a failed on-chain leg must NEVER block the paper
  * position. spinBot() always calls openPosition() afterwards regardless.
  */
-window.executeOnChainTrade = async function({ botId, token, method, amountUSD }) {
+window.executeOnChainTrade = async function({ botId, token, method, amountUSD, positionId }) {
   const isShort = String(method || '').includes('SHORT');
   const fromToken = isShort ? String(token || 'WETH').toUpperCase() : 'USDC';
   const toToken = isShort ? 'USDC' : String(token || 'WETH').toUpperCase();
@@ -4358,6 +4636,7 @@ window.executeOnChainTrade = async function({ botId, token, method, amountUSD })
       amountUSD: Number(amountUSD),
       slippage: 0.005,
       botId: String(botId ?? 'manual'),
+      ...(positionId ? { positionId: String(positionId) } : {}),
     }),
   });
   const data = await res.json().catch(() => ({}));
@@ -4378,6 +4657,7 @@ window.executeOnChainTrade = async function({ botId, token, method, amountUSD })
         amountUSD: Number(amountUSD),
         slippage: 0.005,
         botId: String(botId ?? 'manual'),
+        ...(positionId ? { positionId: String(positionId) } : {}),
       }),
     });
     const rdata = await retry.json().catch(() => ({}));
@@ -4774,6 +5054,13 @@ function syncUserSessionToDb(address, provider, holdings, balanceUSD) {
     })
     .then(r => r.json())
     .then(data => {
+      // P1 Groq build (2026-11-29): keep the session id the server just
+      // minted — the LLM proxy and the per-address endpoints require it
+      // as the x-session-id header. Without it the agents fall back to
+      // rule-based votes.
+      if (data && data.session && data.session.id) {
+        try { localStorage.setItem('ta_session_id', data.session.id); } catch(e){}
+      }
       if (data && data.tradeLogs) {
         console.log('✅ Loaded ' + data.tradeLogs.length + ' historical trade logs from database for ' + address);
         window.userDbTradeLogs = data.tradeLogs;
@@ -4795,7 +5082,11 @@ function syncUserSessionToDb(address, provider, holdings, balanceUSD) {
  * corrupting the P&L ledger and the task checks that count trades.
  */
 function saveTradeLogToDb(pos, phase) {
-  const addr = window.currentUserAddress || (typeof walletState !== 'undefined' && walletState.address);
+  // Demo sessions persist too (ELO build 2026-11-20): getCurrentUserAddress
+  // falls back to the stable demo address in localStorage, so anonymous
+  // demo trades are recorded under it instead of being dropped.
+  const addr = (typeof getCurrentUserAddress === 'function' && getCurrentUserAddress())
+    || window.currentUserAddress || (typeof walletState !== 'undefined' && walletState.address);
   if (!addr) return;
   try {
     // Details fields that are undefined were dropped by JSON.stringify, so an
@@ -4815,6 +5106,17 @@ function saveTradeLogToDb(pos, phase) {
       } : null
     };
 
+    // Per-agent votes, so the trade history can later verify the learning
+    // aggregates (agentStats / ELO counters) instead of trusting them blind.
+    // Rows logged before this build carry no votes and are excluded from
+    // that check (see verifyLearningFromHistory).
+    if (pos.ensemble && typeof pos.ensemble === 'object') {
+      details.votes = {};
+      for (const [k, r] of Object.entries(pos.ensemble)) {
+        if (r && typeof r.vote === 'string') details.votes[k] = r.vote;
+      }
+    }
+
     if (pos.txHash) details.txHash = pos.txHash;
     if (pos.mode) details.mode = pos.mode;
     if (pos.blockNumber !== undefined) details.blockNumber = pos.blockNumber;
@@ -4827,9 +5129,13 @@ function saveTradeLogToDb(pos, phase) {
     // it on the close must not restart the clock. `onchain` marks whether this
     // leg touched a real fill, which is what keeps simulated paper trades out
     // of the on-chain P&L ledger.
-    details.status = when === 'close' ? 'CLOSED' : 'OPEN';
+    // BUG FIX (ELO build 2026-11-20): this used the name `when`, which does
+    // not exist anywhere — the parameter is `phase`. Every call threw a
+    // ReferenceError before the fetch, so NO trade log was ever posted and
+    // the server trade log was always empty. `phase` is 'open' or 'close'.
+    details.status = phase === 'close' ? 'CLOSED' : 'OPEN';
     details.openedAt = pos.openedAt ? new Date(pos.openedAt).toISOString() : new Date().toISOString();
-    if (when === 'close') details.closedAt = new Date().toISOString();
+    if (phase === 'close') details.closedAt = new Date().toISOString();
     details.onchain = !!(pos.txHash && pos.mode === 'LIVE');
     if (pos.txHash && details.onchain && typeof window.TA_annotateTradeLogs === 'function') {
       try { window.TA_annotateTradeLogs([{ details }]); } catch (e) { /* never block a trade */ }
@@ -4838,7 +5144,7 @@ function saveTradeLogToDb(pos, phase) {
 
     fetch('/api/user/tradelog', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'x-session-id': getSessionId() },
       body: JSON.stringify({
         address: addr,
         // Same id on the open and the close write, so the server updates the
@@ -4866,6 +5172,143 @@ function saveTradeLogToDb(pos, phase) {
       .catch(e => console.warn('Failed to persist trade log:', e));
   } catch (e) {
     console.warn('Error sending trade log:', e);
+  }
+}
+
+// ── Server-side trade history: rebuild closedTrades after reload ──
+// (ELO build 2026-11-20) closedTrades used to be in-memory only: every
+// reload wiped the history the Market-opponent rating, consensus adaptation
+// and learning counts read from. The server already stored every trade
+// (once saveTradeLogToDb actually posted — see the `phase` fix above), so
+// on load we fetch them back and rebuild. Server rows carry no ensemble
+// votes for trades logged before this build, so those trades rebuild
+// without an ensemble: they still feed win rates, counts and the Market
+// opponent rating, but learnFromTrade is never re-run on them.
+async function loadTradeLogsFromDb() {
+  const addr = (typeof getCurrentUserAddress === 'function' && getCurrentUserAddress())
+    || window.currentUserAddress;
+  if (!addr || typeof fetch === 'undefined') return false;
+  try {
+    const res = await fetch('/api/user/tradelogs?address=' + encodeURIComponent(addr), {
+      headers: { 'x-session-id': getSessionId() }
+    });
+    const d = await res.json();
+    if (!d || !d.success || !Array.isArray(d.tradeLogs)) return false;
+    const rebuilt = d.tradeLogs
+      .filter(t => t && t.status === 'CLOSED')
+      .map(t => {
+        const det = (t.details && typeof t.details === 'object') ? t.details : {};
+        return {
+          id: t.positionId || t.id,
+          token: String(t.symbol || 'ETH/USD').split('/')[0],
+          direction: String(t.action || '').toUpperCase() === 'SHORT' ? 'short' : 'long',
+          method: det.method || null,
+          regime: det.regime || 'UNKNOWN',
+          bet: typeof t.amount === 'number' ? t.amount : 0,
+          netPnl: typeof t.pnl === 'number' ? t.pnl : 0,
+          isWin: typeof det.isWin === 'boolean' ? det.isWin : (typeof t.pnl === 'number' ? t.pnl > 0 : false),
+          entryPrice: det.entryPrice ?? null,
+          exitPrice: det.exitPrice ?? null,
+          openedAt: det.openedAt ? new Date(det.openedAt).getTime() : (t.openedAt ? new Date(t.openedAt).getTime() : 0),
+          closedAt: det.closedAt ? new Date(det.closedAt).getTime() : (t.closedAt ? new Date(t.closedAt).getTime() : 0),
+          ensemble: det.votes ? Object.fromEntries(Object.entries(det.votes).map(([k, v]) => [k, { vote: v }])) : null,
+          botId: t.agentId || 'agent-1',
+          botName: t.botName || 'Trade Bot'
+        };
+      })
+      .sort((a, b) => (a.closedAt || 0) - (b.closedAt || 0));
+    // Replace in place so window.closedTrades keeps pointing at the same
+    // array (the ELO engine reads it for the Market-opponent rating).
+    closedTrades.length = 0;
+    closedTrades.push(...rebuilt);
+    window.closedTrades = closedTrades;
+    verifyLearningFromHistory();
+    return true;
+  } catch (e) { console.warn('Trade history restore warning:', e); return false; }
+}
+
+// Reconciliation (ELO build 2026-11-20): the server log is the source of
+// truth for trade history. Check the in-memory learning aggregates against
+// it and say so in the console. ELO ratings themselves can't be replayed
+// from the log (the Market-opponent rating at each trade depends on the
+// rolling last-20 win rate at the time), so the check is: per-agent vote
+// counts from the log must equal the ELO match counters — but only when
+// EVERY restored trade carries votes. Pre-build rows carry none, so until
+// then the check reports partial coverage instead of a false mismatch.
+function verifyLearningFromHistory() {
+  try {
+    const fleetTrades = closedTrades.length;
+    const fleetWins = closedTrades.filter(t => t.isWin).length;
+    const withVotes = closedTrades.filter(t => t.ensemble && typeof t.ensemble === 'object');
+    const wr = fleetTrades ? (fleetWins / fleetTrades * 100).toFixed(1) : '0.0';
+    if (fleetTrades === 0) { console.log('[ELO] History check: no closed trades on the server yet.'); return; }
+    if (withVotes.length !== fleetTrades) {
+      console.log(`[ELO] History check: ${fleetTrades} closed trades restored (${fleetWins} wins, ${wr}% WR). Only ${withVotes.length} carry per-agent votes (pre-build rows don't), so ELO/agentStats counters can't be fully verified from the log yet.`);
+      return;
+    }
+    const voteCounts = {};
+    for (const t of withVotes) {
+      for (const [k, r] of Object.entries(t.ensemble)) {
+        if (!r || typeof r.vote !== 'string') continue;
+        if (!voteCounts[k]) voteCounts[k] = { t: 0, w: 0 };
+        voteCounts[k].t++;
+        const correctVote = t.isWin
+          ? (t.direction === 'long' ? 'LONG' : 'SHORT')
+          : (t.direction === 'long' ? 'SHORT' : 'LONG');
+        if (r.vote === correctVote) voteCounts[k].w++;
+      }
+    }
+    const mismatches = [];
+    if (typeof getEloState === 'function') {
+      const elo = getEloState();
+      for (const [k, c] of Object.entries(voteCounts)) {
+        const a = elo.agents && elo.agents[k];
+        if (a && (a.matches !== c.t || a.wins !== c.w)) {
+          mismatches.push(`${k}: log ${c.w}/${c.t} vs ELO ${a.wins}/${a.matches}`);
+        }
+      }
+    }
+    if (typeof agentStats !== 'undefined' && agentStats) {
+      for (const [k, c] of Object.entries(voteCounts)) {
+        const s = agentStats[k];
+        if (s && (s.t !== c.t || s.w !== c.w)) {
+          mismatches.push(`${k}: log ${c.w}/${c.t} vs agentStats ${s.w}/${s.t}`);
+        }
+      }
+    }
+    console.log(`[ELO] History check: ${fleetTrades} closed trades restored (${fleetWins} wins, ${wr}% WR), all carry votes. ` +
+      (mismatches.length ? `MISMATCH — ${mismatches.join('; ')}` : 'ELO and agentStats counters agree with the log.'));
+  } catch (e) { console.warn('History verification warning:', e); }
+}
+
+// ── Shared ELO leaderboard (ELO build 2026-11-20) ──
+// Server-side ELO across all players, rendered into the ELO panel. The
+// rows above this show YOUR tournament (local + server-synced); the
+// leaderboard below shows the fleet.
+async function renderGlobalLeaderboard() {
+  const container = document.getElementById('globalLeaderboardRows');
+  if (!container) return;
+  container.innerHTML = '<div style="font-size:9px;color:var(--dim);text-align:center">Loading leaderboard…</div>';
+  try {
+    const res = await fetch('/api/leaderboard');
+    const d = await res.json();
+    if (!d || !d.success) { container.innerHTML = '<div style="font-size:9px;color:var(--dim);text-align:center">Leaderboard unavailable.</div>'; return; }
+    const agentOrder = ['mom', 'vol', 'pol', 'sen', 'risk'];
+    const agentIcons = { mom: '🔥', vol: '🌀', pol: '🏛️', sen: '📊', risk: '🛡️' };
+    const agentRows = agentOrder.map(k => {
+      const a = d.agents && d.agents[k];
+      if (!a) return '';
+      const wr = a.matches > 0 ? (a.wins / a.matches * 100).toFixed(1) : '0.0';
+      return `<div style="display:flex;justify-content:space-between;font-size:9px;padding:3px 0;border-bottom:1px solid var(--border)"><span>${agentIcons[k]} ${k.toUpperCase()}</span><span>avg ${a.avgRating} · ${wr}% WR · ${a.matches} matches · ${a.users} player${a.users === 1 ? '' : 's'}</span></div>`;
+    }).join('');
+    const topUsers = (d.users || []).slice(0, 5).map((u, i) => {
+      const short = String(u.address || '').slice(0, 6) + '…' + String(u.address || '').slice(-4);
+      return `<div style="display:flex;justify-content:space-between;font-size:9px;padding:3px 0"><span>#${i + 1} ${short}</span><span>avg ${u.avgRating} · ${u.totalMatches} matches</span></div>`;
+    }).join('');
+    container.innerHTML = `<div style="font-family:'Bungee';font-size:9px;color:var(--gold2);margin-bottom:4px">🌐 GLOBAL LEADERBOARD</div>` + agentRows +
+      (topUsers ? `<div style="font-size:8px;color:var(--dim);margin-top:6px">TOP PLAYERS</div>` + topUsers : '<div style="font-size:9px;color:var(--dim);margin-top:6px">No players on the server yet — play a demo trade and your ELO shows up here.</div>');
+  } catch (e) {
+    container.innerHTML = '<div style="font-size:9px;color:var(--dim);text-align:center">Leaderboard unavailable.</div>';
   }
 }
 
@@ -4956,6 +5399,13 @@ function setupApp({name,avatar,badge,address,provider}){
         if (addr && typeof syncLearningStateFromDb === 'function') syncLearningStateFromDb(addr);
       } catch(e){ console.warn('sync learning:',e); }
       try{ if(typeof loadEloState === 'function') loadEloState(); }catch(e){}
+      try{ if(typeof loadEloStateFromServer === 'function') loadEloStateFromServer(); }catch(e){}
+      try{ if(typeof loadTradeLogsFromDb === 'function') loadTradeLogsFromDb(); }catch(e){}
+      // Expose the live array so the ELO engine's Market-opponent rating
+      // (window.closedTrades) actually sees closed trades. It never did:
+      // top-level `let` never lands on window, so the rating was stuck at
+      // the 1200 default. loadTradeLogsFromDb re-asserts this after rebuild.
+      try{ window.closedTrades = closedTrades; }catch(e){}
       try{ if(typeof renderEloArena === 'function') renderEloArena(); }catch(e){}
       try{ if(typeof renderTaskCenter === 'function') renderTaskCenter(); }catch(e){}
       try{ updateAuditSummaryBadge(); }catch(e){}
@@ -4974,13 +5424,12 @@ function setupApp({name,avatar,badge,address,provider}){
 // BALANCE
 // ══════════════════════════════════════════════════════
 function updateGlobalBalance(){
-  const balEl=document.getElementById('ghBalance');
-  if(balEl){
-    balEl.textContent=fmtUSD(balance,2);
-    balEl.title=`Realised: ${fmtUSD(balance, 2)} | Unrealised: $0.00`;
-  }
-  const p=document.getElementById('ghPnl');
-  if(p){p.textContent=(totalPnl>=0?'+':'')+fmtUSD(totalPnl,2)+' today';p.className='gh-pnl '+(totalPnl>=0?'pnl-pos':'pnl-neg');}
+  // Single writer for #ghBalance/#ghPnl: updateLiveBalance owns both and
+  // includes unrealised P&L and reserved stakes. This used to write the
+  // realised balance alone (with a title hard-coding "Unrealised: $0.00"),
+  // so the two functions fought over the same elements on every open/close
+  // and the header flickered between realised-only and realised+unrealised.
+  updateLiveBalance();
   checkGlobalBreakers();
 }
 
@@ -5036,7 +5485,7 @@ function resetTradingBalance(opts = {}) {
   } catch (e) { /* private mode - in-memory reset still applies */ }
 
   // 4. Re-render and re-arm the breakers from the new baseline.
-  try { _lastDisplayBal = -1; _lastDisplayPnl = -1; _lastUnrealised = -1; } catch (e) {}
+  try { _lastDisplayBal = -1; _lastDisplayPnl = -1; _lastUnrealised = -1; _lastReserved = -1; } catch (e) {}
   updateGlobalBalance();
   try { updateBreakers(); } catch (e) { console.warn('reset balance: breakers:', e); }
 
@@ -5058,34 +5507,76 @@ function clearPersistedSession() {
 window.clearPersistedSession = clearPersistedSession;
 function updateBotPnl(bot){
   const el=document.getElementById('mpnl-'+bot.id); if(!el) return;
-  el.textContent=(bot.pnl>=0?'+':'')+fmtUSD(bot.pnl,2);
+  el.textContent=(bot.pnl>=0?'+':'')+fmtSmallUsd(bot.pnl);
   el.className='m-pnl '+(bot.pnl>=0?'pos':'neg');
+  // Per-bot P&L is realised-only, so it sat at $0.00 while the bot held open
+  // trades. The title now names the open stake, so $0.00 reads as "nothing
+  // closed yet" instead of "nothing happening".
+  const openStake=openPositions.filter(p=>p.botId===bot.id&&p.status==='open').reduce((s,p)=>s+(p.bet||0),0);
+  el.title=`Realised: ${fmtUSD(bot.pnl,2)} · Open stake: ${fmtUSD(openStake,2)}`;
 }
 
 // ══════════════════════════════════════════════════════
 // BOT MANAGEMENT
 // ══════════════════════════════════════════════════════
+// AGENT/MACHINE MATRIX (walkthrough 2026-12-01): the count and pad grid
+// were only ever updated by trading-engine.js, which this page never
+// loads — so the matrix sat at "0 ACTIVE" while bots ran and traded. This
+// is the same rendering, kept in the served page and driven from the bot
+// lifecycle (add/remove/toggle/close). A pad reads "active" when its bot is
+// AUTO-on, not merely because it is among the first three.
+function updateMatrix(){
+  const grid=document.getElementById('padGrid');
+  const count=document.getElementById('matrixCount');
+  if(count) count.textContent=(bots.length||0)+' ACTIVE';
+  if(!grid) return;
+  grid.innerHTML=bots.map((bot,i)=>{
+    const agentId=String(i+1).padStart(2,'0');
+    const pnl=parseFloat(bot.pnl||0);
+    const pnlClass=pnl>=0?'text-green-400':'text-red-400';
+    const padState=pnl>0?'pad-hit':pnl<0?'pad-miss':(bot.auto?'pad-active':'');
+    return `<div class="pad ${padState}" id="pad-${bot.id}">
+      <span class="pad-agent-id">AG-${agentId}</span>
+      <span class="pad-pnl ${pnlClass}">${pnl>=0?'+':''}$${pnl.toFixed(2)}</span>
+    </div>`;
+  }).join('');
+}
+
 function addBot(){
   if(bots.length>=MAX_BOTS) return;
   botCounter++;
-  // Each bot gets unique personality for trade diversity
-  const personality = ['AGGRESSIVE', 'CONSERVATIVE', 'MOMENTUM', 'CONTRARIAN', 'BALANCED'][botCounter % 5];
+  // Each bot gets a unique personality for trade diversity, unless the bus
+  // panel has picked one for the whole fleet.
   const bot={
-    id:botCounter,spinning:false,auto:false,
-    // Default stake is A$0.50, expressed in USD because bot.bet is USD-
-    // denominated (it feeds P&L, the balance check, amountUSD and the risk
-    // limit). It previously defaulted to a hardcoded 10 USD, which displayed
-    // as A$14.22 and ignored the bet presets entirely.
-    bet:audToUsd(0.50),pnl:0,
+    id:botCounter,spinning:false,
+    // Inherit the fleet a new bot joins: global AUTO (unless a safety
+    // cooling-off blocks it) and the current bus settings. A bot added while
+    // AUTO is on used to be born AUTO-off and never trade.
+    auto:_ghAutoOn&&!safetyCoolingActive(),
+    bet:audToUsd(_busDefaults.amtAud),pnl:0,
+    autoDelay:_busDefaults.delay,
+    stopLossPct:_busDefaults.sl,
+    takeProfitPct:_busDefaults.tp,
     consecutiveLosses:0,cooldownLevel:0,coolingUntil:0,cooling:false,
     autoTimer:null,tickerTimer:null,tickerIdx:0,
-    personality,
+    personality:_busDefaults.personality||['AGGRESSIVE', 'CONSERVATIVE', 'MOMENTUM', 'CONTRARIAN', 'BALANCED'][botCounter % 5],
     lastTrade:null,
     tradeHistory:[],
     lastTradeTime:0
   };
   bots.push(bot); renderBot(bot);
   _syncHeaderBotBtns();
+  updateBusSummary();
+  updateMatrix();
+  // A bot born AUTO-on starts spinning on the fleet's schedule immediately
+  // instead of waiting for the next global toggle (which already ran).
+  if(bot.auto){
+    const btn=document.getElementById('mauto-'+bot.id),card=document.getElementById('bot-'+bot.id);
+    if(btn){btn.textContent='⏸ STOP';btn.classList.add('on');}
+    if(card) card.classList.add('auto-on');
+    scheduleAuto(bot);
+    syncFleetToAutonomousWorker();
+  }
 }
 function removeBot(id){
   const bot=bots.find(b=>b.id===id);
@@ -5093,6 +5584,8 @@ function removeBot(id){
   bots=bots.filter(b=>b.id!==id);
   document.getElementById('bot-'+id)?.remove();
   _syncHeaderBotBtns();
+  updateBusSummary();
+  updateMatrix();
 }
 function removeLastBot(){
   if(bots.length===0) return;
@@ -5113,13 +5606,21 @@ function _syncHeaderBotBtns(){
 // arena loop AND registers the fleet with the server-side AutonomousWorker
 // (POST /api/bot/register) so the backend stops idling with zero bots.
 let _ghAutoOn=false;
+// Bus defaults: what a NEW bot inherits. Every busSet* updates these, so a
+// bot added while global AUTO is on is born AUTO-on with the current bus
+// amount/delay/SL/TP instead of factory defaults. Defaults match the
+// balanced preset and the card's displayed defaults (A$1.00 per trade,
+// SL −20%, TP +50%, 5s delay) — the old hard-coded A$0.50 stake
+// contradicted the "$1.00 per trade" the card displayed, and bots were born
+// with no SL/TP at all even though the card showed −20%/+50% selected.
+let _busDefaults={amtAud:1.00,delay:5000,sl:20,tp:50,personality:null};
 // Push the current fleet to the server worker (best-effort, never blocks UI).
 function syncFleetToAutonomousWorker(){
   try{
     const addr = window.currentUserAddress || localStorage.getItem('ta_wallet_address');
     if(!addr || !Array.isArray(bots) || bots.length===0) return;
     fetch('/api/bot/register', {
-      method:'POST', headers:{'Content-Type':'application/json'},
+      method:'POST', headers:{'Content-Type':'application/json', 'x-session-id': localStorage.getItem('ta_session_id') || ''},
       body: JSON.stringify({ address: addr, bots: bots.map(b=>({
         id: b.id, auto: b.auto, bet: b.bet, token: 'WETH', strategyId: 'rsi-strategy'
       }))})
@@ -5138,6 +5639,11 @@ function syncFleetToAutonomousWorker(){
   }catch(e){}
 }
 function globalAutoToggle(){
+  // Cooling-off blocks re-enabling AUTO (turning it off is always allowed).
+  if (!_ghAutoOn && safetyCoolingActive()) {
+    showToast('Trading is paused by Safety Controls — cooling-off active.', 'error');
+    return;
+  }
   _ghAutoOn=!_ghAutoOn;
   bots.forEach(b=>{
     if(_ghAutoOn===b.auto) return; // already in target state
@@ -5213,14 +5719,15 @@ function renderBot(bot){
         <div class="op-live-pnl pend" id="opLivePnl-${bot.id}">…</div>
         <div class="op-timer" id="opTimer-${bot.id}">—</div>
         <div class="op-exit-label" id="opExit-${bot.id}">—</div>
+        <button class="op-close-btn" id="opClose-${bot.id}" onclick="closePositionNow(${bot.id})">✕ CLOSE NOW</button>
       </div>
       <div class="m-thinking" id="mthink-${bot.id}">
         <div class="think-spinner"></div><div class="think-label">AI SCANNING</div>
         <div class="think-step" id="mstep-${bot.id}">Fetching data…</div>
       </div>
       <div class="m-result" id="mresult-${bot.id}">
-        <div class="m-r-title" id="mrtitle-${bot.id}">WIN!</div>
-        <div class="m-r-amt" id="mramt-${bot.id}">+$0</div>
+        <div class="m-r-title" id="mrtitle-${bot.id}">—</div>
+        <div class="m-r-amt" id="mramt-${bot.id}">—</div>
         <div class="m-r-detail" id="mrdetail-${bot.id}"></div>
         <button class="m-r-close" onclick="closeResult(${bot.id})">CLOSE</button>
       </div>
@@ -5236,13 +5743,14 @@ function renderBot(bot){
       <div class="agent-card" id="ag-vol-${bot.id}"><div class="ac-icon">🌀</div><div class="ac-name">VOLATILITY</div><div class="ac-vote" id="agv-vol-${bot.id}">—</div><div class="ac-conv" id="agc-vol-${bot.id}"></div></div>
       <div class="agent-card" id="ag-pol-${bot.id}"><div class="ac-icon">🏛️</div><div class="ac-name">POLITICIAN</div><div class="ac-vote" id="agv-pol-${bot.id}">—</div><div class="ac-conv" id="agc-pol-${bot.id}"></div></div>
       <div class="agent-card" id="ag-sen-${bot.id}"><div class="ac-icon">📊</div><div class="ac-name">SENTIMENT</div><div class="ac-vote" id="agv-sen-${bot.id}">—</div><div class="ac-conv" id="agc-sen-${bot.id}"></div></div>
-      <div class="agent-card" id="ag-risk-${bot.id}"><div class="ac-icon">🛡️</div><div class="ac-name">RISK</div><div class="ac-vote" id="agv-risk-${bot.id}">—</div><div class="ac-conv" id="agc-risk-${bot.id}"></div></div>
+      <div class="agent-card" id="ag-risk-${bot.id}" title="Veto only — Risk does not vote in the tally"><div class="ac-icon">🛡️</div><div class="ac-name">RISK</div><div class="ac-vote" id="agv-risk-${bot.id}">—</div><div class="ac-conv" id="agc-risk-${bot.id}"></div></div>
     </div>
     <div class="consensus-label"><span id="clab-${bot.id}" style="color:var(--dim);font-style:italic">awaiting spin…</span><span id="cthresh-${bot.id}"></span></div>
     <div class="consensus-bar-wrap"><div class="consensus-bar-fill" id="cbar-${bot.id}" style="width:0%;background:var(--dim)"></div></div>
+    <div class="m-elo" id="melo-${bot.id}">GEN 0 · 👑 — 1200</div>
     <div class="m-controls">
       <div class="m-settings-bar">
-        <div class="m-bet-display" id="mbetdisp-${bot.id}">$1.00 <span>per trade</span></div>
+        <div class="m-bet-display" id="mbetdisp-${bot.id}">${fmtUSD(bot.bet)} <span>per trade</span></div>
         <div style="display:flex;gap:4px;align-items:center">
           <button class="auto-btn" id="mauto-${bot.id}" onclick="toggleAuto(${bot.id})">AUTO</button>
           <button class="spin-btn" id="mspin-${bot.id}" onclick="spinBot(${bot.id})" style="padding:6px 12px;font-size:11px">🎰 SPIN</button>
@@ -5253,7 +5761,7 @@ function renderBot(bot){
         <div class="m-dd-section">
           <div class="m-dd-label">Trade Amount</div>
           <div class="m-dd-bets" id="mbets-${bot.id}">
-            ${[0.10,0.25,0.50,1.00,2.00,5.00,20.00,100.00].map(v=>`<button class="m-dd-bet${v===1.00?' on':''}" data-aud="${v}" onclick="setBet(${bot.id},${v})">${fmtAUD(v%1===0?v.toFixed(0):v.toFixed(2))}</button>`).join('')}
+            ${[0.10,0.25,0.50,1.00,2.00,5.00,20.00,100.00].map(v=>`<button class="m-dd-bet${Math.abs(audToUsd(v)-bot.bet)<0.005?' on':''}" data-aud="${v}" onclick="setBet(${bot.id},${v})">${fmtAUD(v%1===0?v.toFixed(0):v.toFixed(2))}</button>`).join('')}
           </div>
           <div class="m-dd-custom">
             <input type="number" id="mcustom-${bot.id}" placeholder="Custom $" min="0.01" step="0.01">
@@ -5310,19 +5818,35 @@ function renderBot(bot){
   buildReels(bot.id); startTicker(bot);
   const psel=document.getElementById('mpersonality-'+bot.id);
   if(psel) psel.value=bot.personality||'BALANCED';
+  // Sync the dropdowns to the bot's real settings (the template's static
+  // `selected` attributes are the factory defaults, not the bus defaults
+  // the bot was actually born with).
+  const dsel=document.getElementById('mdelay-'+bot.id);
+  if(dsel) dsel.value=String(bot.autoDelay||5000);
+  const ssel=document.getElementById('mstoploss-'+bot.id);
+  if(ssel) ssel.value=String(bot.stopLossPct??0);
+  const tsel=document.getElementById('mtakeprofit-'+bot.id);
+  if(tsel) tsel.value=String(bot.takeProfitPct??0);
 }
 function buildReels(id){
   function fill(tid,pool){
     const t=document.getElementById(tid); if(!t) return;
     t.innerHTML='';
-    [...pool,...pool].sort(()=>Math.random()-.5).slice(0,14).forEach(item=>{
+    // Deterministic pool order, tripled: spinReel's landing math assumes
+    // the symbol at a given track index IS the pool item at that index.
+    // The old shuffle ([...pool,...pool].sort(random).slice(0,14)) made the
+    // reels land on RANDOM symbols instead of the actual decision — the
+    // machine showed a token/method the agents never picked. Landing uses
+    // the middle copy, so a symbol always sits above and below the centre.
+    [...pool,...pool,...pool].forEach(item=>{
       const d=document.createElement('div'); d.className='m-item';
       d.innerHTML=`<span class="m-emoji">${item.e}</span><span class="m-label">${item.l}</span>`;
       t.appendChild(d);
     });
     t.style.transform=`translateY(-${Math.floor(Math.random()*6)*36}px)`;
   }
-  fill(`mt0-${id}`,TOKENS); fill(`mt1-${id}`,METHODS_V1); fill(`mt2-${id}`,TOKENS.slice(0,6));
+  fill(`mt0-${id}`,TOKENS); fill(`mt1-${id}`,METHODS_V1); fill(`mt2-${id}`,VERDICT_SYMBOLS);
+  updateMachineElo();
 }
 function startTicker(bot){
   function tick(){
@@ -5416,6 +5940,11 @@ function setBotTakeProfit(id,val){
 }
 function toggleAuto(id){
   const bot=bots.find(b=>b.id===id); if(!bot) return;
+  // Cooling-off blocks re-enabling AUTO (turning it off is always allowed).
+  if (!bot.auto && safetyCoolingActive()) {
+    showToast('Trading is paused by Safety Controls — cooling-off active.', 'error');
+    return;
+  }
   bot.auto=!bot.auto;
   const btn=document.getElementById('mauto-'+id), card=document.getElementById('bot-'+id);
   if(bot.auto){btn.textContent='⏸ STOP';btn.classList.add('on');card.classList.add('auto-on');scheduleAuto(bot);}
@@ -5425,6 +5954,7 @@ function toggleAuto(id){
   _ghAutoOn=allOn;
   const ghBtn=document.getElementById('ghAutoBtn');
   if(ghBtn){ghBtn.textContent=allOn?'⏸ STOP':'AUTO';ghBtn.classList.toggle('on',allOn);}
+  updateMatrix();
 }
 function scheduleAuto(bot){
   if(!bot.auto) return;
@@ -5522,10 +6052,26 @@ async function spinBot(id){
   if(spinEl){spinEl.disabled=false;spinEl.classList.remove('going');spinEl.textContent='🎰 SPIN';}
   bot.spinning=false;
 
+  // HOLD means "no trade" (ELO build 2026-11-20): weak consensus returns
+  // HOLD instead of trading anyway. No position opens, no bet is staked,
+  // nothing is logged as a trade — the ticker above already shows the
+  // reason. This also makes the "HOLD never reaches here" comment on
+  // executeOnChainTrade true.
+  if (decision.method === 'HOLD') {
+    updateQuantReport();
+    return;
+  }
+
   // Execute trade (on-chain if connected, else paper)
   // Fail-closed to paper: whatever happens on-chain, the paper position
   // below ALWAYS opens, so the log/P&L loop never stalls on a swap error.
   // The per-bot ticker names the outcome: ⛓️ = live fill, 📝 = paper.
+  // One id for the whole trade: the live-fill row the server writes and the
+  // paper row the browser upserts must be the SAME record, or a live fill
+  // appears twice in the history (the server's addTradeLog minted a fresh id
+  // while the client upserted under the position id). Minted here, before
+  // the swap, so the swap request can carry it.
+  const positionId = String(Date.now()) + '_' + Math.random().toString(36).slice(2, 8);
   let onchain = null;
   try{
     if(typeof SFX!=='undefined') SFX.spin();
@@ -5544,7 +6090,8 @@ async function spinBot(id){
                 botId: bot.id,
                 token: decision.token,
                 method: decision.method,
-                amountUSD: bot.bet
+                amountUSD: bot.bet,
+                positionId
             });
         } catch (execError) {
             // SIG_REJECTED (declined session signature) and NOT_AUTHORISED
@@ -5561,7 +6108,7 @@ async function spinBot(id){
     }
   }catch(e){}
 
-  await openPosition(bot,decision,entryPrice,bot.bet,volumeUsd,priceChangePct15m,onchain);
+  await openPosition(bot,decision,entryPrice,bot.bet,volumeUsd,priceChangePct15m,onchain,positionId);
   updateQuantReport();
 }
 
@@ -5783,7 +6330,7 @@ Is the volatility real (not noise)? Is volume high enough to execute?
 - If no to either → HOLD
 
 Respond ONLY with JSON:
-{"vote":"LONG|SHORT|HOLD","conviction":0.5-1.0,"reasoning":"max 50 chars","regime":"TREND|CHOP|THIN","volatility_ok":true}`
+{"vote":"LONG|SHORT|HOLD","conviction":0.5-1.0,"reasoning":"max 50 chars","regime":"BULL|BEAR|CHOP|HIGH_VOL","volatility_ok":true}`
     },
     sentiment:{
       icon:'📊',name:'Sentiment',
@@ -5831,8 +6378,8 @@ Respond ONLY with JSON:
     return generateFallbackAgentVote(agentType, extraContext);
   }
 
-  // No key set → go straight to fallback, don't spam 401s
-  if(!getApiKey()){
+  // No session → go straight to fallback, don't spam 401s
+  if(!getSessionId()){
     return generateFallbackAgentVote(agentType, extraContext);
   }
 
@@ -5840,14 +6387,15 @@ Respond ONLY with JSON:
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
   try{
-    const res=await fetch('https://api.anthropic.com/v1/messages',{
+    // P1 Groq build (2026-11-29): same Anthropic-shaped body, but to the
+    // server's /api/claude proxy (Groq gpt-oss-120b) with the session id —
+    // the LLM key never leaves the server.
+    const res=await fetch('/api/claude',{
       method:'POST',
       signal: controller.signal,
       headers:{
         'Content-Type':'application/json',
-        'x-api-key': getApiKey(),
-        'anthropic-version':'2023-06-01',
-        'anthropic-dangerous-direct-browser-access':'true'
+        'x-session-id': getSessionId()
       },
       body:JSON.stringify({model:'claude-sonnet-4-20250514',max_tokens:150,messages:[{role:'user',content:fullPrompt}]})
     });
@@ -5880,6 +6428,13 @@ Respond ONLY with JSON:
 // ENSEMBLE ENGINE — runs all 5 agents in parallel
 // then synthesizes a final decision
 // ══════════════════════════════════════════════════════
+// How many agents VOTE on a trade: momentum, volatility, politician,
+// sentiment. RISK is a veto, not a voter — it can block a trade but never
+// counts toward the tally, so the verdict reads "N/4 voting agents" and the
+// RISK card says so. (Walkthrough 2026-12-01: the bar showed "3/4" next to
+// five agent cards with no explanation, which read as a wrong denominator.)
+const VOTER_COUNT = 4;
+
 async function runEnsemble(marketData, bet, botId, politicianData, bot){
   let summary='No live data.';
   let targetToken='ETH';
@@ -5938,6 +6493,25 @@ async function runEnsemble(marketData, bet, botId, politicianData, bot){
     targetCoin = marketData.find(c => c.symbol.toLowerCase() === targetToken.toLowerCase());
     if (targetCoin) earlyRegime = classifyRegime(targetCoin);
   }
+
+  // Phase 3: canonical regime from the server (real candles + fresh feeds).
+  // Best-effort: if the endpoint is down or stale, the gate is skipped and
+  // the client falls back to the local earlyRegime — the gate is a veto, and
+  // an unknown regime cannot veto. The local classifyRegime(coin) above is
+  // a liquidity-based TREND/CHOP/THIN read, NOT the canonical taxonomy; it
+  // is only a fallback for the adaptive context, never for the gate.
+  let serverRegime = null;
+  try {
+    const regimeCtl = new AbortController();
+    const regimeTimer = setTimeout(() => regimeCtl.abort(), 2500);
+    const regimeRes = await fetch(`/api/market/regime/${encodeURIComponent(targetToken)}`, { signal: regimeCtl.signal });
+    clearTimeout(regimeTimer);
+    if (regimeRes.ok) {
+      const regimeJson = await regimeRes.json();
+      if (regimeJson.regime && regimeJson.regime.status === 'fresh') serverRegime = regimeJson.regime;
+    }
+  } catch (e) { /* gate skipped; earlyRegime stands in */ }
+  window.__lastDecisionToken = targetToken;
 
   // ═══ CRITICAL: EDGE CHECK ═══
   // Only trade if the market direction matches what we're voting
@@ -6001,30 +6575,58 @@ async function runEnsemble(marketData, bet, botId, politicianData, bot){
   if(bot?.personality === 'AGGRESSIVE') {
     personalityThreshold = Math.max(1, personalityThreshold - 1);  // Lower threshold - trades more
   } else if(bot?.personality === 'CONSERVATIVE') {
-    personalityThreshold = Math.min(4, personalityThreshold + 1);  // Higher threshold - trades less
+    personalityThreshold = Math.min(VOTER_COUNT, personalityThreshold + 1);  // Higher threshold - trades less
   } else if(bot?.personality === 'MOMENTUM') {
     personalityThreshold = Math.max(1, personalityThreshold - 1);  // More aggressive on signals
   } else if(bot?.personality === 'CONTRARIAN') {
-    personalityThreshold = Math.min(4, personalityThreshold + 1);  // Waits for stronger consensus
+    personalityThreshold = Math.min(VOTER_COUNT, personalityThreshold + 1);  // Waits for stronger consensus
+  }
+
+  // Canonical regime for this decision: server first, vol agent second,
+  // local fallback last. This is what the learned strategy/regime matrix
+  // records under (learnFromTrade reads pos.regime) and what the regime
+  // gate checks. The vol agent's regime is now the canonical taxonomy
+  // (BULL/BEAR/CHOP/HIGH_VOL, see its prompt); earlyRegime is the
+  // liquidity-based TREND/CHOP/THIN fallback and only fills in when
+  // neither of the canonical sources has a value.
+  const decisionRegime = (serverRegime && serverRegime.regime) || volResult.regime || earlyRegime;
+
+  // Phase 3 regime gate (audit §8.3): a regime can veto a method, never
+  // force one. Applies to consensus-chosen methods only — NOT to the risk
+  // veto's SPOT LONG safe fallback below, which is a safety position, not
+  // a strategy trade, and NOT in crucible mode (the lab picks its own
+  // regime). A missing server regime means the gate is skipped, recorded
+  // as such — an unknown regime cannot veto.
+  function gateMethod(method) {
+    if (crucibleMode || !serverRegime) return { method, gated: false };
+    const allowed = serverRegime.allowedMethods || [];
+    if (allowed.includes(method)) return { method, gated: false };
+    return { method: 'HOLD', gated: true, reason: `Regime gate: ${method} not allowed in ${serverRegime.regime}` };
   }
 
   // Hard veto check first
   if(riskResult.vote==='VETO'){
     updateConsensusBar(botId,0,'🛡️ RISK VETO — switching to SPOT LONG (safe fallback)','var(--hot)');
-    return{token:targetToken,method:'SPOT LONG',reasoning:'Risk veto triggered safe fallback',strategy_detail:'Risk override → SPOT LONG',ensemble:allResults,regime:volResult.regime||'UNKNOWN'};
+    return{token:targetToken,method:'SPOT LONG',reasoning:'Risk veto triggered safe fallback',strategy_detail:'Risk override → SPOT LONG',ensemble:allResults,regime:decisionRegime};
   }
 
-  // Weighted consensus using learned agent weights
+  // Weighted consensus using learned agent weights. The conviction
+  // floors come from the evolution genomes when present (audit §8.6):
+  // an agent whose genome raised its floor has weak votes ignored.
   const votingAgents = [momResult, volResult, polResult, senResult];
   const votingAgentKeys = ['mom','vol','pol','sen'];
-  const weighted = getWeightedConsensus(votingAgents, votingAgentKeys);
+  const convictionFloors = {};
+  votingAgentKeys.forEach(k => {
+    if (agentGenomes[k] && typeof agentGenomes[k].convictionFloor === 'number') convictionFloors[k] = agentGenomes[k].convictionFloor;
+  });
+  const weighted = getWeightedConsensus(votingAgents, votingAgentKeys, convictionFloors);
   const longVotes  = votingAgents.filter(r => r.vote === 'LONG').length;
   const shortVotes = votingAgents.filter(r => r.vote === 'SHORT').length;
   const maxVotes   = Math.max(longVotes, shortVotes);
   const direction  = weighted.direction; // use WEIGHTED direction, not simple majority
 
   // PROFITABILITY GATE: Require STRONGER conviction when votes are weak
-  // Weak votes (2/4 agree) need >0.75 conviction to avoid money loss on noise
+  // Weak votes (2 of 4 agree) need >0.75 conviction to avoid money loss on noise
   const avgConviction = votingAgents
     .filter(r => r.vote === direction)
     .reduce((s, r) => s + (r.conviction || 0.55), 0) / Math.max(maxVotes, 1);
@@ -6038,25 +6640,20 @@ async function runEnsemble(marketData, bet, botId, politicianData, bot){
   const weakVotesHighConv = (maxVotes === 2 && avgConviction >= 0.75);
   const passThreshold = (maxVotes >= personalityThreshold) || anyStrongSignal || weightedDominant || weakVotesHighConv;
 
-  const consensusPct = maxVotes / 4;
+  const consensusPct = maxVotes / VOTER_COUNT;
   updateConsensusBar(botId, consensusPct,
     passThreshold
-      ? `${maxVotes}/4 (c:${(avgConviction*100).toFixed(0)}%) · w${weighted.diff.toFixed(1)} → ${direction} (${bot?.personality||'BALANCED'})`
-      : `${maxVotes}/4 (c:${(avgConviction*100).toFixed(0)}%) — weak signal but trading anyway (${bot?.personality||'BALANCED'})`,
+      ? `${maxVotes}/${VOTER_COUNT} voting agents (c:${(avgConviction*100).toFixed(0)}%) · w${weighted.diff.toFixed(1)} → ${direction} (${bot?.personality||'BALANCED'})`
+      : `${maxVotes}/${VOTER_COUNT} voting agents (c:${(avgConviction*100).toFixed(0)}%) — HOLD: too weak to trade (${bot?.personality||'BALANCED'})`,
     passThreshold ? 'var(--green)' : 'var(--amber)'
   );
 
   if (!passThreshold) {
-    // Instead of HOLD, always trade but use personality-appropriate method
-    const fallbackDirection = direction || (Math.random() > 0.5 ? 'LONG' : 'SHORT');
-    const fallbackMethods_long = crucibleMode ? ['SPOT LONG'] :
-      bot?.personality === 'CONSERVATIVE' ? ['SPOT LONG'] : ['SPOT LONG','YIELD FARM'];
-    const fallbackMethods_short = crucibleMode ? ['SPOT SHORT'] : ['SPOT SHORT'];
-    const fallbackMethod = fallbackDirection === 'LONG'
-      ? fallbackMethods_long[Math.floor(Math.random() * fallbackMethods_long.length)]
-      : fallbackMethods_short[Math.floor(Math.random() * fallbackMethods_short.length)];
-
-    return { token: targetToken, method: fallbackMethod, reasoning: `${maxVotes}/4 agree, trading cautiously`, strategy_detail: 'Weak consensus fallback.', ensemble: allResults, regime: volResult.regime || earlyRegime };
+    // Weak consensus now means NO TRADE (ELO build 2026-11-20). Previously
+    // this still traded on a randomly picked method, so the consensus gate
+    // never actually blocked anything. HOLD opens no position, stakes no
+    // bet and logs no trade; spinBot displays the reason and moves on.
+    return { token: targetToken, method: 'HOLD', reasoning: `Consensus too weak (${maxVotes}/${VOTER_COUNT} of ${VOTER_COUNT} voting agents agree) — holding to save capital`, strategy_detail: 'Weak consensus → HOLD.', ensemble: allResults, regime: decisionRegime };
   }
 
   // ═══ PROFIT EDGE VALIDATION ═══
@@ -6069,40 +6666,42 @@ async function runEnsemble(marketData, bet, botId, politicianData, bot){
 
   if (requiresExtraConfidence && avgConviction < 0.80) {
     // Trying to fade the trend but not confident enough - use SPOT method instead of shorting
-    const conservativeMethod = direction === 'LONG' ? 'SPOT LONG' : 'SPOT SHORT';
+    let conservativeMethod = direction === 'LONG' ? 'SPOT LONG' : 'SPOT SHORT';
+    const gatedCons = gateMethod(conservativeMethod);
+    if (gatedCons.gated) conservativeMethod = 'HOLD';
     updateConsensusBar(botId, consensusPct,
-      `Low conviction trend fade (${(avgConviction*100).toFixed(0)}%) → ${conservativeMethod}`,
+      gatedCons.gated ? gatedCons.reason : `Low conviction trend fade (${(avgConviction*100).toFixed(0)}%) → ${conservativeMethod}`,
       'var(--hot)'
     );
-    return { token: targetToken, method: conservativeMethod, reasoning: `Trading against trend with caution`, strategy_detail: 'Conservative edge play.', ensemble: allResults, regime: volResult.regime || earlyRegime };
+    return { token: targetToken, method: conservativeMethod, reasoning: gatedCons.gated ? gatedCons.reason : `Trading against trend with caution`, strategy_detail: gatedCons.gated ? 'Regime gate → HOLD.' : 'Conservative edge play.', ensemble: allResults, regime: decisionRegime, regimeGate: gatedCons.gated ? { vetoed: direction === 'LONG' ? 'SPOT LONG' : 'SPOT SHORT', regime: serverRegime.regime } : null };
   }
 
   // Best strategy for this regime from learning model
-  const regimeBestStrat = getBestStrategyForRegime(volResult.regime || earlyRegime, direction);
+  const regimeBestStrat = getBestStrategyForRegime(decisionRegime, direction);
 
   // Consensus reached — final synthesis call
   const synthPrompt=`You are the SYNTHESIS agent. Agents have voted. Your job is to EXECUTE, not second-guess.
 
 BOT PERSONALITY: ${bot?.personality || 'BALANCED'} (influences risk tolerance)
 
-VOTE SUMMARY — ${direction} wins (${maxVotes}/4 raw, weighted score ${weighted.diff.toFixed(2)}):
+VOTE SUMMARY — ${direction} wins (${maxVotes}/${VOTER_COUNT} raw, weighted score ${weighted.diff.toFixed(2)}):
 - Momentum (weight ${(agentWeights.mom||1).toFixed(2)}): ${momResult.vote} (${(momResult.conviction*100).toFixed(0)}%) — ${momResult.reasoning}
-- Volatility (weight ${(agentWeights.vol||1).toFixed(2)}): ${volResult.vote} / Regime: ${volResult.regime||earlyRegime} — ${volResult.reasoning}
+- Volatility (weight ${(agentWeights.vol||1).toFixed(2)}): ${volResult.vote} / Regime: ${decisionRegime} — ${volResult.reasoning}
 - Politician (weight ${(agentWeights.pol||1).toFixed(2)}): ${polResult.vote} (${(polResult.conviction*100).toFixed(0)}%) — ${polResult.reasoning}
 - Sentiment (weight ${(agentWeights.sen||1).toFixed(2)}): ${senResult.vote} / ${senResult.divergence} — ${senResult.reasoning}
 - Risk: APPROVED — ${riskResult.reasoning}
 
-LEARNING MODEL RECOMMENDATION: ${regimeBestStrat ? `In ${volResult.regime||earlyRegime} regime, ${regimeBestStrat} has highest historical win rate — prefer it` : 'No historical preference yet'}
+LEARNING MODEL RECOMMENDATION: ${regimeBestStrat ? `In ${decisionRegime} regime, ${regimeBestStrat} has highest historical win rate — prefer it` : 'No historical preference yet'}
 
 Available: ${allowedMethods}
 
-CRITICAL: You MUST return a real trading method. NEVER return HOLD or any other method. If unsure, default to ${direction==='LONG'?'SPOT LONG':'SPOT SHORT'}.
+CRITICAL: You may return HOLD if the votes do not justify a trade — holding to save capital is a valid outcome, and weak consensus must not be traded. If unsure, return HOLD.
 
 Respond ONLY with JSON:
-{"token":"${targetToken}","method":"SPOT LONG|SPOT SHORT|YIELD FARM|PERP LONG|PERP SHORT","reasoning":"max 65 chars","strategy_detail":"max 85 chars"}`;
+{"token":"${targetToken}","method":"SPOT LONG|SPOT SHORT|YIELD FARM|PERP LONG|PERP SHORT|HOLD","reasoning":"max 65 chars","strategy_detail":"max 85 chars"}`;
 
   // Circuit breaker: if API is in cooldown, skip synthesis and use deterministic fallback
-  if(API_CB.isOpen() || !getApiKey()){
+  if(API_CB.isOpen() || !getSessionId()){
     const methods_long = crucibleMode ? ['SPOT LONG'] :
       bot?.personality === 'AGGRESSIVE' ? ['PERP LONG','PERP LONG','SPOT LONG'] :
       bot?.personality === 'CONSERVATIVE' ? ['SPOT LONG','YIELD FARM'] :
@@ -6110,20 +6709,23 @@ Respond ONLY with JSON:
       bot?.personality === 'CONTRARIAN' ? ['SPOT SHORT','SPOT LONG'] :
       ['SPOT LONG','PERP LONG','YIELD FARM'];
     const methods_short = crucibleMode ? ['SPOT SHORT'] : ['SPOT SHORT','PERP SHORT'];
-    const method = direction === 'LONG'
-      ? methods_long[Math.floor(Math.random()*methods_long.length)]
-      : methods_short[Math.floor(Math.random()*methods_short.length)];
-    return{token:targetToken,method,reasoning:`${maxVotes}/4 agents agree (${bot?.personality||'BALANCED'})`,strategy_detail:'Rule-based execution.',ensemble:allResults,regime:volResult.regime||earlyRegime,polSignal};
+    // DETERMINISTIC (ELO build 2026-11-20): was a random pick from the
+    // personality list. The first entry is the personality's preferred
+    // method, so the choice is fixed and repeatable.
+    let method = direction === 'LONG' ? methods_long[0] : methods_short[0];
+    const gatedFb = gateMethod(method);
+    if (gatedFb.gated) method = 'HOLD';
+    return{token:targetToken,method,reasoning:gatedFb.gated ? gatedFb.reason : `${maxVotes}/${VOTER_COUNT} voting agents agree (${bot?.personality||'BALANCED'})`,strategy_detail:gatedFb.gated ? 'Regime gate → HOLD.' : 'Rule-based execution.',ensemble:allResults,regime:decisionRegime,regimeGate:gatedFb.gated ? { vetoed: direction === 'LONG' ? methods_long[0] : methods_short[0], regime: serverRegime.regime } : null,polSignal};
   }
 
   try{
-    const res=await fetch('https://api.anthropic.com/v1/messages',{
+    // P1 Groq build (2026-11-29): synthesis goes through the server's
+    // /api/claude proxy (Groq gpt-oss-120b) with the session id.
+    const res=await fetch('/api/claude',{
       method:'POST',
       headers:{
         'Content-Type':'application/json',
-        'x-api-key': getApiKey(),
-        'anthropic-version':'2023-06-01',
-        'anthropic-dangerous-direct-browser-access':'true'
+        'x-session-id': getSessionId()
       },
       body:JSON.stringify({model:'claude-sonnet-4-20250514',max_tokens:180,messages:[{role:'user',content:synthPrompt}]})
     });
@@ -6132,26 +6734,33 @@ Respond ONLY with JSON:
     const parsed=JSON.parse((data.content?.[0]?.text||'{}').replace(/```json|```/g,'').trim());
     API_CB.recordSuccess();
 
-    // CRITICAL: Enforce valid trading method - never allow HOLD
-    let method = parsed.method || (direction==='LONG'?'SPOT LONG':'SPOT SHORT');
-    const validMethods = crucibleMode ? ['SPOT LONG','SPOT SHORT'] : ['SPOT LONG','SPOT SHORT','YIELD FARM','PERP LONG','PERP SHORT'];
-    if(!validMethods.includes(method) || method === 'HOLD') {
-      method = direction==='LONG'?'SPOT LONG':'SPOT SHORT';
+    // HOLD is a valid outcome (ELO build 2026-11-20): the synthesis agent
+    // may hold when the votes don't justify a trade. Only an unknown or
+    // invalid method falls back to HOLD — never to a forced trade.
+    let method = parsed.method || 'HOLD';
+    const validMethods = crucibleMode ? ['SPOT LONG','SPOT SHORT','HOLD'] : ['SPOT LONG','SPOT SHORT','YIELD FARM','PERP LONG','PERP SHORT','HOLD'];
+    if(!validMethods.includes(method)) {
+      method = 'HOLD';
     }
+    const gatedSynth = gateMethod(method);
+    if (gatedSynth.gated) method = 'HOLD';
 
     return{
       token:parsed.token||targetToken,
       method:method,
-      reasoning:parsed.reasoning||`${maxVotes}/4 agents agree ${direction}`,
-      strategy_detail:parsed.strategy_detail||'Ensemble consensus trade.',
+      reasoning:gatedSynth.gated ? gatedSynth.reason : (parsed.reasoning||`${maxVotes}/${VOTER_COUNT} voting agents agree ${direction}`),
+      strategy_detail:gatedSynth.gated ? 'Regime gate → HOLD.' : (parsed.strategy_detail||'Ensemble consensus trade.'),
       ensemble:allResults,
-      regime:volResult.regime||'UNKNOWN',
+      regime:decisionRegime,
+      regimeGate:gatedSynth.gated ? { vetoed: parsed.method || 'HOLD', regime: serverRegime.regime } : null,
       polSignal
     };
   }catch(e){
     API_CB.recordFailure();
-    const method=direction==='LONG'?'SPOT LONG':'SPOT SHORT';
-    return{token:targetToken,method,reasoning:`${maxVotes}/4 agents agree`,strategy_detail:'Consensus trade.',ensemble:allResults,regime:volResult.regime||'UNKNOWN'};
+    let method=direction==='LONG'?'SPOT LONG':'SPOT SHORT';
+    const gatedCatch = gateMethod(method);
+    if (gatedCatch.gated) method = 'HOLD';
+    return{token:targetToken,method,reasoning:gatedCatch.gated ? gatedCatch.reason : `${maxVotes}/${VOTER_COUNT} voting agents agree`,strategy_detail:gatedCatch.gated ? 'Regime gate → HOLD.' : 'Consensus trade.',ensemble:allResults,regime:decisionRegime,regimeGate:gatedCatch.gated ? { vetoed: direction==='LONG'?'SPOT LONG':'SPOT SHORT', regime: serverRegime.regime } : null};
   }
 }
 
@@ -6175,7 +6784,15 @@ function updateAgentCard(botId, agentKey, result){
   const voteClass={LONG:'voted-long',SHORT:'voted-short',HOLD:'voted-hold',VETO:'voted-veto'}[result.vote]||'voted-hold';
   card.className='agent-card '+voteClass;
   if(vEl){ vEl.textContent=result.vote; vEl.style.color=result.vote==='LONG'?'var(--green)':result.vote==='SHORT'?'var(--hot)':result.vote==='VETO'?'#f00':'var(--amber)'; }
-  if(cEl) cEl.textContent=(result.conviction*100).toFixed(0)+'%';
+  if(cEl){
+    cEl.textContent=(result.conviction*100).toFixed(0)+'%';
+    // POLITICIAN's HOLD 10% is the empty-data fallback (no recent filings
+    // for the mapped equity, or the filings feed failed). Say so on the card
+    // instead of letting it look like a real 10%-conviction vote. The agent
+    // CAN vote LONG/SHORT when the feed returns one-sided filings.
+    if(agentKey==='pol'&&result.reasoning&&String(result.reasoning).startsWith('No recent filings'))
+      cEl.textContent+=' · no filings';
+  }
 }
 
 function updateConsensusBar(botId, pct, label, color){
@@ -6248,7 +6865,7 @@ function syncLearningStateToDb(address) {
   try {
     fetch('/api/user/state/' + encodeURIComponent(address), {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'x-session-id': getSessionId() },
       body: JSON.stringify({
         state: {
           agentWeights,
@@ -6274,7 +6891,9 @@ function syncLearningStateToDb(address) {
 function syncLearningStateFromDb(address) {
   if (!address) return;
   try {
-    fetch('/api/user/state/' + encodeURIComponent(address))
+    fetch('/api/user/state/' + encodeURIComponent(address), {
+      headers: { 'x-session-id': getSessionId() }
+    })
       .then(r => r.json())
       .then(d => {
         if (d.success && d.userState) {
@@ -6338,6 +6957,42 @@ window.syncLearningStateToDb = syncLearningStateToDb;
 window.syncLearningStateFromDb = syncLearningStateFromDb;
 
 // ── Core learning update — called after every closed trade ──
+// ── ELO movement surfaced on the machines ──
+// The tournament is global (one rating per agent, not per bot), so every
+// machine shows the same generation + leader line. readEloRatings snapshots
+// ratings so a close can show exactly what this one trade moved.
+function readEloRatings(){
+  try{
+    if(typeof getEloState!=='function') return null;
+    const st=getEloState();
+    const out={};
+    Object.entries(st.agents||{}).forEach(([k,a])=>{ out[k]=a.rating; });
+    return out;
+  }catch(e){ return null; }
+}
+function eloDelta(before, after){
+  if(!before||!after) return null;
+  const d={};
+  Object.keys(after).forEach(k=>{
+    const diff=(after[k]||0)-(before[k]||0);
+    if(diff!==0) d[k]=diff;
+  });
+  return Object.keys(d).length?d:null;
+}
+function updateMachineElo(){
+  let gen=0, leader='—', top=0;
+  try{
+    if(typeof getEloState==='function'){
+      const st=getEloState(); gen=st.generation||0;
+      Object.entries(st.agents||{}).forEach(([k,a])=>{
+        if(a.rating>top){ top=a.rating; leader=k.toUpperCase(); }
+      });
+    }
+  }catch(e){}
+  const txt=`GEN ${gen} · 👑 ${leader} ${top||1200}`;
+  document.querySelectorAll('[id^="melo-"]').forEach(el=>{ el.textContent=txt; });
+}
+
 function learnFromTrade(pos) {
   if (!pos.ensemble || pos.method === 'HOLD') return;
 
@@ -6393,8 +7048,12 @@ function updateAgentWeights(totalTrades) {
     // Target weight: 2× for 70%+ WR, 0.5× for under 40%
     const targetWeight = wr >= 0.70 ? 2.0 : wr >= 0.55 ? 1.3 : wr >= 0.45 ? 1.0 : wr >= 0.35 ? 0.6 : 0.2;
     const currentWeight = agentWeights[key];
-    // Smooth update toward target
-    const newWeight = currentWeight + (targetWeight - currentWeight) * LEARNING_RATE;
+    // Smooth update toward target. The learn rate is per-agent when an
+    // evolution genome sets one (audit §8.6); otherwise LEARNING_RATE.
+    // A genome's default learn rate IS 0.15, so this changes nothing
+    // until evolution moves it.
+    const learnRate = (agentGenomes[key] && typeof agentGenomes[key].learnRate === 'number') ? agentGenomes[key].learnRate : LEARNING_RATE;
+    const newWeight = currentWeight + (targetWeight - currentWeight) * learnRate;
     agentWeights[key] = Math.max(WEIGHT_MIN, Math.min(WEIGHT_MAX, parseFloat(newWeight.toFixed(3))));
   });
 
@@ -6483,27 +7142,37 @@ function adaptConsensusThreshold(totalTrades) {
   let reason = '';
 
   if (recentWr < 0.40 && current < 3) {
-    newThreshold = Math.min(current + 1, 4);
-    reason = `Win rate ${(recentWr*100).toFixed(0)}% — tightening to ${newThreshold}/4`;
+    newThreshold = Math.min(current + 1, VOTER_COUNT);
+    reason = `Win rate ${(recentWr*100).toFixed(0)}% — tightening to ${newThreshold}/${VOTER_COUNT}`;
   } else if (recentWr > 0.65 && current > 1) {
     newThreshold = Math.max(current - 1, 1);
-    reason = `Win rate ${(recentWr*100).toFixed(0)}% — loosening to ${newThreshold}/4`;
+    reason = `Win rate ${(recentWr*100).toFixed(0)}% — loosening to ${newThreshold}/${VOTER_COUNT}`;
   }
 
   if (newThreshold !== current) {
     window.LIVE_CONSENSUS = newThreshold;
     const slider = document.getElementById('consensusSlider');
     if (slider) { slider.value = newThreshold; updateConsensusDisplay(); }
-    logLearn(`AUTO: Consensus adapted → ${newThreshold}/4. ${reason}`, recentWr > 0.5 ? 'good' : 'warn');
+    logLearn(`AUTO: Consensus adapted → ${newThreshold}/${VOTER_COUNT}. ${reason}`, recentWr > 0.5 ? 'good' : 'warn');
   }
 }
 
 // ── Get weighted vote from ensemble ──
 // Instead of simple counting, votes are multiplied by agent weight
-function getWeightedConsensus(votingAgents, agentKeys) {
+// convictionFloors (optional, audit §8.6 evolution): a per-agent minimum
+// conviction for a LONG/SHORT vote to count, from the evolution genome.
+// Absent (or 0.5, the genome default) it changes nothing — directional
+// votes carry conviction >= 0.55 — so the floor only bites once evolution
+// has moved it. A floored-out vote contributes nothing, exactly as if
+// the agent had voted HOLD.
+function getWeightedConsensus(votingAgents, agentKeys, convictionFloors) {
   let longScore = 0, shortScore = 0;
   votingAgents.forEach((result, i) => {
     const key = agentKeys[i];
+
+    // Evolution genome: skip directional votes below the agent's floor.
+    const floor = (convictionFloors && typeof convictionFloors[key] === 'number') ? convictionFloors[key] : 0.5;
+    if ((result.vote === 'LONG' || result.vote === 'SHORT') && (result.conviction || 0) < floor) return;
 
     // Combine the learned weight with the ELO tournament rating.
     //
@@ -6613,28 +7282,201 @@ function renderLearnPanel() {
 
 function renderRegimeTable() {
   const el = document.getElementById('regimeTable'); if (!el) return;
+  // Phase 3: columns are the canonical regimes (BULL/BEAR/CHOP/HIGH_VOL).
+  // Entries recorded under the old TREND/CHOP/THIN keys (pre-Phase 3 saved
+  // state) are ignored by this table — they stay in storage but no longer
+  // render, because they key a different taxonomy.
+  const REGIME_COLS = ['BULL','BEAR','CHOP','HIGH_VOL'];
   const strats = Object.keys(strategyRegimeMatrix);
-  if (!strats.length) { el.innerHTML = '<tr><th>Strategy</th><th>TREND</th><th>CHOP</th><th>THIN</th><th>Best</th></tr><tr><td colspan="5" style="color:var(--dim)">No closed trades yet</td></tr>'; return; }
+  if (!strats.length) { el.innerHTML = '<tr><th>Strategy</th><th>BULL</th><th>BEAR</th><th>CHOP</th><th>HIGH_VOL</th><th>Best</th></tr><tr><td colspan="6" style="color:var(--dim)">No closed trades yet</td></tr>'; return; }
 
   const rows = strats.map(s => {
     const regimes = strategyRegimeMatrix[s] || {};
-    const cells = ['TREND','CHOP','THIN'].map(r => {
+    const cells = REGIME_COLS.map(r => {
       const d = regimes[r];
       if (!d || d.t === 0) return { display: '—', wr: -1 };
       return { display: `${(d.w/d.t*100).toFixed(0)}% (${d.t})`, wr: d.w/d.t };
     });
     const bestIdx = cells.reduce((bi, c, i) => c.wr > cells[bi].wr ? i : bi, 0);
-    const bestRegime = ['TREND','CHOP','THIN'][bestIdx];
+    const bestRegime = REGIME_COLS[bestIdx];
     return { s, cells, bestRegime };
   });
 
-  el.innerHTML = '<tr><th>Strategy</th><th>TREND</th><th>CHOP</th><th>THIN</th><th>Best</th></tr>' +
+  el.innerHTML = '<tr><th>Strategy</th><th>BULL</th><th>BEAR</th><th>CHOP</th><th>HIGH_VOL</th><th>Best</th></tr>' +
     rows.map(r => `<tr>
       <td>${r.s}</td>
       ${r.cells.map((c,i) => `<td class="${c.wr >= 0.6 ? 'best' : c.wr >= 0 && c.wr < 0.4 ? 'worst' : ''}">${c.display}</td>`).join('')}
       <td style="color:var(--purple)">${r.bestRegime}</td>
     </tr>`).join('');
 }
+
+// ── Market Force Matrix display (Phase 3) ──
+// Fetches /api/market/matrix/:symbol for the last-decided token (BTC by
+// default) and renders the firing detectors. Display only: the matrix never
+// drives a trade, and a failed fetch leaves the placeholder in place — it
+// never blocks the panel or a decision.
+let forceMatrixLoading = false;
+async function renderForceMatrix(token) {
+  const el = document.getElementById('forceMatrix'); if (!el) return;
+  const meta = document.getElementById('forceMatrixMeta');
+  const sym = (token || window.__lastDecisionToken || 'BTC').toUpperCase();
+  if (forceMatrixLoading) return;
+  forceMatrixLoading = true;
+  try {
+    const res = await fetch(`/api/market/matrix/${encodeURIComponent(sym)}`);
+    if (!res.ok) { el.innerHTML = `<span style="color:var(--dim)">Matrix unavailable for ${escapeHTML(sym)} (${res.status}) — feeds or candles could not be sourced.</span>`; if (meta) meta.textContent = ''; return; }
+    const data = await res.json();
+    const m = data.matrix;
+    if (!m || !m.detectors) { el.innerHTML = '<span style="color:var(--dim)">Matrix unavailable.</span>'; return; }
+    if (meta) meta.textContent = `— ${escapeHTML(sym)} · ${escapeHTML(m.regime || '?')} · ${m.counts.firing}/${m.counts.total} detectors firing`;
+    if (!m.detectors.length) { el.innerHTML = `<span style="color:var(--dim)">No detectors firing for ${escapeHTML(sym)} right now.</span>`; return; }
+    el.innerHTML = '<table class="regime-weight-table"><tr><th>Detector</th><th>Dir</th><th>Magnitude</th><th>Conf</th></tr>' +
+      m.detectors.map(d => `<tr><td>${escapeHTML(d.name)}</td><td>${escapeHTML(d.direction)}</td><td>${Number(d.magnitude).toFixed(2)}</td><td>${(Number(d.confidence)*100).toFixed(0)}%</td></tr>`).join('') + '</table>';
+  } catch (e) {
+    el.innerHTML = '<span style="color:var(--dim)">Matrix fetch failed — no live data.</span>';
+  } finally {
+    forceMatrixLoading = false;
+  }
+}
+
+// ── Monte Carlo display (Phase 6) ──
+// Fetches /api/market/montecarlo/:symbol for the last-decided token (BTC by
+// default) and renders the BASE scenario distribution: median / p5 / p95 of
+// the 30-step terminal return, expected shortfall, downside probability.
+// Display only: a simulation is not a prediction and never drives a trade,
+// and a failed fetch leaves the placeholder in place.
+let monteCarloLoading = false;
+async function renderMonteCarlo(token) {
+  const el = document.getElementById('monteCarlo'); if (!el) return;
+  const meta = document.getElementById('monteCarloMeta');
+  const sym = (token || window.__lastDecisionToken || 'BTC').toUpperCase();
+  if (monteCarloLoading) return;
+  monteCarloLoading = true;
+  try {
+    const res = await fetch(`/api/market/montecarlo/${encodeURIComponent(sym)}?horizon=30&paths=5000&scenario=base`);
+    if (!res.ok) { el.innerHTML = `<span style="color:var(--dim)">Simulation unavailable for ${escapeHTML(sym)} (${res.status}) — feeds or candles could not be sourced.</span>`; if (meta) meta.textContent = ''; return; }
+    const data = await res.json();
+    const sim = data.simulation;
+    if (!sim || !sim.scenarios || !sim.scenarios.base) { el.innerHTML = '<span style="color:var(--dim)">Simulation unavailable.</span>'; return; }
+    const b = sim.scenarios.base;
+    const pct = (x) => (Number(x) * 100).toFixed(1) + '%';
+    if (meta) meta.textContent = `— ${escapeHTML(sym)} · ${escapeHTML(sim.inputs.regime || '?')} · ${sim.inputs.horizonSteps} steps · ${sim.inputs.paths} paths`;
+    el.innerHTML = '<table class="regime-weight-table"><tr><th>Terminal return (30 steps)</th><th>Value</th></tr>' +
+      `<tr><td>Median</td><td>${pct(b.terminalReturn.percentiles.p50)}</td></tr>` +
+      `<tr><td>5th percentile</td><td>${pct(b.terminalReturn.percentiles.p5)}</td></tr>` +
+      `<tr><td>95th percentile</td><td>${pct(b.terminalReturn.percentiles.p95)}</td></tr>` +
+      `<tr><td>Expected shortfall (95%)</td><td>${pct(b.expectedShortfall95)}</td></tr>` +
+      `<tr><td>Downside probability</td><td>${pct(b.downsideProb)}</td></tr>` +
+      `<tr><td>Median max drawdown</td><td>${pct(b.drawdown.median)}</td></tr>` +
+      (sim.riskSuitability ? `<tr><td>Risk vs pokies</td><td>${escapeHTML(sim.riskSuitability.verdict.toUpperCase())} — per-step vol ${pct(sim.riskSuitability.simulated.perStepStd)} vs pokie benchmark ${(Number(sim.riskSuitability.benchmark.value) * 100).toFixed(0)}%</td></tr>` : '') +
+      (sim.session ? `<tr><td>Session (${sim.session.tradesInSession} trades) — median P&amp;L</td><td>${sim.session.bankrollUsd ? '$' + Number(sim.session.terminalPnl.median).toFixed(2) : pct(sim.session.terminalPnl.median)}</td></tr><tr><td>Session — chance it profits</td><td>${pct(sim.session.probProfit)}</td></tr><tr><td>Session — chance it halves</td><td>${pct(sim.session.probLoseHalf)}</td></tr>` : '') + '</table>' +
+      '<div style="color:var(--dim);margin-top:3px">Simulation, not a prediction — distributions over hypothetical paths. A session simulation shows the spread of session outcomes; it is not a promise a session profits.</div>';
+  } catch (e) {
+    el.innerHTML = '<span style="color:var(--dim)">Simulation fetch failed — no live data.</span>';
+  } finally {
+    monteCarloLoading = false;
+  }
+}
+
+let evolutionLoading = false;
+
+// Evolution (audit §8.6, Phase 6 evolution half): fetch the server's
+// per-address evolution state and render it — current generation and
+// leader, the latest event's noise label, open PIPs, retirements, and
+// the current strategy versions with their ancestry. Display only: it
+// never drives a trade. After rendering, apply the state's genomes so
+// selection changes the next ensemble (weights, conviction floors,
+// learn rates). The lab gate line stays visible next to every selection:
+// no edge has been found (0 passes), so a generation is selection on
+// paper-trade results, not a discovery.
+async function renderEvolution() {
+  const el = document.getElementById('evolution'); if (!el) return;
+  const meta = document.getElementById('evolutionMeta');
+  const addr = (typeof getCurrentUserAddress === 'function' && getCurrentUserAddress()) || null;
+  if (!addr) { el.innerHTML = '<span style="color:var(--dim)">Sign in to load evolution — it is tracked per address.</span>'; return; }
+  if (evolutionLoading) return;
+  evolutionLoading = true;
+  try {
+    const res = await fetch('/api/evolution/' + encodeURIComponent(addr), {
+      headers: { 'x-session-id': (typeof getSessionId === 'function' && getSessionId()) || '' }
+    });
+    if (!res.ok) { el.innerHTML = `<span style="color:var(--dim)">Evolution unavailable (${res.status}).</span>`; if (meta) meta.textContent = ''; return; }
+    const data = await res.json();
+    const evo = data.evolution;
+    if (!evo) {
+      el.innerHTML = '<span style="color:var(--dim)">No evolution yet — generations fire every 50 ELO matches (10 closed paper trades).</span>';
+      if (meta) meta.textContent = '';
+      return;
+    }
+    const events = evo.events || [];
+    const last = events.length ? events[events.length - 1] : null;
+    if (meta) meta.textContent = `— generation ${evo.lastProcessedGeneration || 0} · ${events.length} event${events.length === 1 ? '' : 's'}`;
+    const gate = data.labGate || { gatedTests: 0, passes: 0 };
+    const esc = (x) => escapeHTML(String(x));
+    let html = '<table class="regime-weight-table">';
+    if (last) {
+      html += `<tr><td>Latest generation</td><td>${last.generation} — leader ${esc(last.leader.toUpperCase())} · separation ${esc(last.separation.label.toUpperCase())} (gap ${last.separation.gap} vs ${last.separation.noiseBand}-pt noise band)</td></tr>`;
+      if (last.selection) html += `<tr><td>Selection</td><td>${esc(last.selection.replacedAgent.toUpperCase())} ${esc(last.selection.oldVersionId)} → ${esc(last.selection.newVersionId)} (parent ${esc(last.selection.parentVersionId)}) — ${esc(last.selection.significance)}</td></tr>`;
+      else html += '<tr><td>Selection</td><td>none this generation</td></tr>';
+    }
+    const openPips = Object.values(evo.versions || {}).filter(v => v && v.pip).map(v => `${v.agent.toUpperCase()} (gen ${v.pip.openedGeneration}, WR ${(v.pip.trigger.windowWr * 100).toFixed(0)}% < ${(v.pip.trigger.threshold * 100).toFixed(0)}%)`);
+    html += `<tr><td>Open PIPs</td><td>${openPips.length ? esc(openPips.join(' · ')) : 'none'}</td></tr>`;
+    const retired = (evo.retired || []).slice(-3).reverse().map(v => `${esc(v.id)} — ${esc((v.retiredReason || '').slice(0, 80))}`);
+    html += `<tr><td>Retired (latest)</td><td>${retired.length ? retired.join('<br>') : 'none'}</td></tr>`;
+    html += '</table>';
+    // Current versions with ancestry.
+    html += '<table class="regime-weight-table" style="margin-top:6px"><tr><th>Agent</th><th>Version</th><th>Parent</th><th>Weight</th><th>Status</th></tr>';
+    Object.values(evo.versions || {}).forEach(v => {
+      html += `<tr><td>${esc(v.agent.toUpperCase())}</td><td>${esc(v.id)}</td><td>${esc(v.parentId || '—')}</td><td>${Number(v.genome.weight).toFixed(2)}</td><td>${esc(v.status)}</td></tr>`;
+    });
+    html += '</table>';
+    html += `<div style="color:var(--dim);margin-top:3px">Lab gate: ${gate.gatedTests} gated tests, ${gate.passes} passes — no trading edge found. Evolution selects on paper-trade ELO; a 'noise' selection means the leader's lead is inside the random-walk band.</div>`;
+    el.innerHTML = html;
+    applyEvolutionGenomes(evo);
+  } catch (e) {
+    el.innerHTML = '<span style="color:var(--dim)">Evolution fetch failed.</span>';
+  } finally {
+    evolutionLoading = false;
+  }
+}
+
+// Apply evolution genomes to the local learning model. Accepts either
+// the ELO POST response summary ({ genomes }) or a full evolution state
+// ({ versions }). The weight gene sets agentWeights (clamped to the
+// app's WEIGHT_MIN/MAX); the other genes are stored in agentGenomes
+// for getWeightedConsensus (conviction floors) and updateAgentWeights
+// (per-agent learn rates). The risk agent never has a genome.
+function applyEvolutionGenomes(evo) {
+  if (!evo || typeof evo !== 'object') return;
+  let genomes = null;
+  if (evo.genomes && typeof evo.genomes === 'object') {
+    genomes = evo.genomes;
+  } else if (evo.versions && typeof evo.versions === 'object') {
+    genomes = {};
+    Object.values(evo.versions).forEach(v => { if (v && v.agent !== 'risk' && v.genome) genomes[v.agent] = v.genome; });
+  }
+  if (!genomes) return;
+  const changed = [];
+  Object.keys(genomes).forEach(key => {
+    const g = genomes[key];
+    if (!g || key === 'risk') return;
+    if (typeof g.weight === 'number') {
+      const w = Math.max(WEIGHT_MIN, Math.min(WEIGHT_MAX, g.weight));
+      if (Math.abs(w - (agentWeights[key] || 1)) > 0.001) changed.push(key.toUpperCase() + ' w→' + w.toFixed(2));
+      agentWeights[key] = w;
+    }
+    agentGenomes[key] = {
+      convictionFloor: typeof g.convictionFloor === 'number' ? g.convictionFloor : 0.5,
+      learnRate: typeof g.learnRate === 'number' ? g.learnRate : LEARNING_RATE
+    };
+  });
+  if (changed.length) {
+    logLearn(`Evolution genomes applied: ${changed.join(' · ')}`, 'info');
+    renderLearnPanel();
+    saveLearningState();
+  }
+}
+window.applyEvolutionGenomes = applyEvolutionGenomes;
 
 // ── UI toggles ──
 function toggleLearn() {
@@ -6648,7 +7490,7 @@ function toggleLearn() {
     hd.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
   }
   toggle.textContent = isOpen ? '▴ HIDE' : '▼ EXPAND';
-  if (isOpen) renderLearnPanel();
+  if (isOpen) { renderLearnPanel(); renderForceMatrix(); renderMonteCarlo(); renderEvolution(); }
 }
 
 function resetLearning() {
@@ -7018,11 +7860,15 @@ async function animateReels(id,decision){
   const IH=36;
   const ti=Math.max(0,TOKENS.findIndex(t=>t.l===decision.token)%10);
   const mi={'SPOT LONG':0,'SPOT SHORT':1,'YIELD FARM':2,'PERP LONG':3,'PERP SHORT':4,'HOLD':5}[decision.method]??0;
-  // Speed up animation: shorter delays between reels for snappier feel
+  // Reel 3 shows the consensus verdict (what the agents actually decided):
+  // LONG / SHORT / HOLD — not a token repeat.
+  const vi=decision.method==='HOLD'?2:(decision.method.includes('SHORT')?1:0);
+  // Tracks are tripled in pool order (see fill()); land on the middle copy
+  // so the centre line shows the decision symbol, not a random one.
   await Promise.all([
-    spinReel(`mt0-${id}`,ti,10,0,IH),
-    spinReel(`mt1-${id}`,mi,6,60,IH),    // Reduced from 220 to 60
-    spinReel(`mt2-${id}`,ti%6,6,120,IH)  // Reduced from 440 to 120
+    spinReel(`mt0-${id}`,ti+TOKENS.length,TOKENS.length*3,0,IH),
+    spinReel(`mt1-${id}`,mi+METHODS_V1.length,METHODS_V1.length*3,60,IH),
+    spinReel(`mt2-${id}`,vi+VERDICT_SYMBOLS.length,VERDICT_SYMBOLS.length*3,120,IH)
   ]);
 }
 function spinReel(trackId,targetIdx,poolLen,delay,itemH){
@@ -7066,7 +7912,7 @@ function addToLog(pos){
   // in place by the later CLOSE of the same position (same id), instead of
   // appearing as two rows. Rows for genuinely distinct positions append.
   const ix = globalLog.findIndex(t => String(t.id) === String(pos.id));
-  const row = {...pos,time:new Date().toLocaleTimeString('en',{hour:'2-digit',minute:'2-digit'})};
+  const row = {...pos,time:new Date().toLocaleTimeString('en',{hour:'2-digit',minute:'2-digit',second:'2-digit'})};
   if(ix >= 0) globalLog[ix] = row;
   else {
     globalLog.unshift(row);
@@ -7088,11 +7934,11 @@ function renderLog(){
   if(!globalLog.length){el.innerHTML='<div class="empty-log">No trades yet.</div>';return;}
   el.innerHTML=globalLog.map(t=>{
     const isOpen=t.status==='open', isHold=t.isHold||t.method==='HOLD';
-    const pnlStr=isOpen?'OPEN':isHold?'HOLD':(t.isWin?'+':'')+fmtUSD(t.netPnl,2);
+    const pnlStr=isOpen?'OPEN':isHold?'HOLD':(t.isWin?'+':'')+fmtSmallUsd(t.netPnl);
     const pnlCls=isOpen?'open':isHold?'h':t.isWin?'p':'n';
     const ep=t.entryPrice?fmtUSD(t.entryPrice,t.entryPrice<1?5:2):'—';
     const xp=t.exitPrice?fmtUSD(t.exitPrice,t.exitPrice<1?5:2):(isOpen?'⏳':'—');
-    const cost=t.costs?.total?'−'+fmtUSD(t.costs.total,2):'';
+    const cost=t.costs?.total?'−'+fmtSmallUsd(t.costs.total):'';
     // Venue: ⛓️ links the live tx on Basescan; 📝 marks a paper position.
     const venue=(t.onchain && t.onchain.live)
       ? (t.onchain.txHash
@@ -7107,7 +7953,7 @@ function renderLog(){
       <div class="log-exit">${xp}</div>
       <div class="log-pnl ${pnlCls}">${pnlStr}</div>
       <div class="log-cost">${cost}</div>
-      <div class="log-t">${venue} ${t.time}</div>
+      <div class="log-t" title="Position ${t.id}">${venue} ${t.time} #${String(t.id).slice(-4)}</div>
     </div>`;
   }).join('');
 }
@@ -7115,6 +7961,33 @@ function renderLog(){
 // ══════════════════════════════════════════════════════
 // HELPERS
 // ══════════════════════════════════════════════════════
+// Costs and tiny P&L round to $0.00 at 2dp (a trade's gas+slip+spread is
+// ~$0.0006), which made every trade look free. Show 4dp when the 2dp value
+// would read zero, so the numbers on screen are the real ones.
+function fmtSmallUsd(v){
+  return fmtUSD(v, (v!==0 && Math.abs(v)<0.005) ? 4 : 2);
+}
+// Minimal toast (walkthrough 2026-12-01): the safety panel, wallet sync,
+// profile and account handlers all call showToast(), but no definition
+// existed in the served page — the only definitions live in public/app.js,
+// which is not served. The bare call threw ReferenceError, so the
+// no-session path in postSafetyAction() failed silently and nothing was
+// shown. Callers that already guard with typeof are unaffected.
+function showToast(msg, type){
+  let el=document.getElementById('taToast');
+  if(!el){
+    el=document.createElement('div');
+    el.id='taToast';
+    el.style.cssText='position:fixed;bottom:18px;left:50%;transform:translateX(-50%);z-index:9999;max-width:90vw;padding:10px 16px;border-radius:6px;background:rgba(10,6,16,.96);border:1px solid var(--border);color:#fff;font-size:12px;box-shadow:0 8px 32px rgba(0,0,0,.6);display:none';
+    document.body.appendChild(el);
+  }
+  el.textContent=msg;
+  el.style.borderColor=type==='error'?'var(--hot)':type==='success'?'var(--green)':'var(--border)';
+  el.style.display='block';
+  if(el._t) clearTimeout(el._t);
+  el._t=setTimeout(()=>{ el.style.display='none'; }, 4000);
+}
+window.showToast = showToast;
 function closeResult(id){ document.getElementById('mresult-'+id)?.classList.remove('show'); }
 function setVal(id,v){ const e=document.getElementById(id); if(e) e.textContent=v; }
 function spawnParticles(win,botId){
@@ -7173,7 +8046,34 @@ function _busStatus(msg, ok=true) {
   if (!el) return;
   el.textContent = msg;
   el.style.color = ok ? 'var(--green)' : 'var(--hot)';
-  setTimeout(() => { el.textContent = ''; }, 3000);
+  // The footer is a live summary, not a transcript: after the transient
+  // toast, restore the summary instead of blanking the line.
+  setTimeout(() => { updateBusSummary(); }, 3000);
+}
+
+// Persistent bus summary: what the fleet IS doing, recomputed from the bots
+// on every add/remove and restored after each transient toast. The old
+// footer reported the last thing clicked ("All 1 bots → Normal 5s delay")
+// and then went blank, so it never said anything true for long.
+function updateBusSummary(){
+  const el=document.getElementById('busStatus');
+  if(!el) return;
+  if(!bots.length){ el.textContent='No bots — add one to trade.'; el.style.color='var(--dim)'; return; }
+  const bets=bots.map(b=>b.bet||0);
+  const uniformAmt=bets.every(v=>Math.abs(v-bets[0])<0.005);
+  const total=bets.reduce((s,v)=>s+v,0);
+  const delays=[...new Set(bots.map(b=>b.autoDelay||5000))];
+  const pers=[...new Set(bots.map(b=>b.personality||'BALANCED'))];
+  const sls=[...new Set(bots.map(b=>b.stopLossPct??0))];
+  const tps=[...new Set(bots.map(b=>b.takeProfitPct??0))];
+  const delayLbl=ms=>ms<3000?'Fast 2s':ms<10000?'Normal 5s':ms<30000?'Slow 15s':'Patient 1m';
+  el.textContent=
+    `${bots.length} bot${bots.length===1?'':'s'} · `+
+    (uniformAmt?`${fmtUSD(bets[0])} per trade · ${fmtUSD(total)} per round`:`mixed amounts · ${fmtUSD(total)} per round`)+
+    ` · ${delays.length===1?delayLbl(delays[0])+' delay':'mixed delays'}`+
+    ` · ${pers.length===1?pers[0]:'mixed personalities'}`+
+    ` · SL ${sls.length===1?(sls[0]===0?'off':'−'+sls[0]+'%'):'mixed'} TP ${tps.length===1?(tps[0]===0?'off':'+'+tps[0]+'%'):'mixed'}`;
+  el.style.color='var(--dim)';
 }
 
 function _busHighlight(containerId, matchFn) {
@@ -7184,23 +8084,28 @@ function _busHighlight(containerId, matchFn) {
 
 // ── Amount ──
 function busSetAmount(amt) {
+  _busDefaults.amtAud = amt; // new bots inherit the fleet's amount
   if (!bots.length) { _busStatus('No bots active', false); return; }
   bots.forEach(b => setBet(b.id, amt));
   _busHighlight('busAmtPresets', b => Math.abs(parseFloat(b.dataset.aud) - amt) < 0.005);
-  _busStatus(`All ${bots.length} bots → ${fmtUSD(amt)} per trade`);
+  _busStatus(`All ${bots.length} bots → ${fmtAUD(amt)} per trade`);
 }
 function busSetCustomAmount() {
   const inp = document.getElementById('busCustomAmt');
   const val = parseFloat(inp?.value);
   if (isNaN(val) || val < 0.01) { if(inp) inp.style.borderColor='var(--hot)'; return; }
   if (inp) { inp.style.borderColor=''; inp.value=''; }
+  _busDefaults.amtAud = val; // new bots inherit the fleet's amount
   bots.forEach(b => setBet(b.id, val));
   document.querySelectorAll('#busAmtPresets .bus-preset').forEach(b => b.classList.remove('active'));
-  _busStatus(`All ${bots.length} bots → ${fmtUSD(val, 2)} per trade`);
+  _busStatus(`All ${bots.length} bots → ${fmtAUD(val, 2)} per trade`);
 }
 
 // ── Personality ──
 function busSetPersonality(val) {
+  // Only a single explicit personality becomes the new-bot default;
+  // RANDOM/OPTIMIZED are per-bot spreads, so the rotation continues.
+  if (['AGGRESSIVE','CONSERVATIVE','MOMENTUM','CONTRARIAN','BALANCED'].includes(val)) _busDefaults.personality = val;
   if (!bots.length) { _busStatus('No bots active', false); return; }
   const SPREAD = ['AGGRESSIVE','CONSERVATIVE','MOMENTUM','CONTRARIAN','BALANCED'];
   // Optimized: pick best personality per bot based on learning win rates
@@ -7229,6 +8134,7 @@ function busSetPersonality(val) {
 
 // ── Delay ──
 function busSetDelay(ms) {
+  _busDefaults.delay = ms; // new bots inherit the fleet's delay
   if (!bots.length) { _busStatus('No bots active', false); return; }
   bots.forEach(b => {
     b.autoDelay = ms;
@@ -7242,6 +8148,7 @@ function busSetDelay(ms) {
 
 // ── Stop Loss ──
 function busSetSL(pct) {
+  _busDefaults.sl = pct; // new bots inherit the fleet's stop loss
   if (!bots.length) { _busStatus('No bots active', false); return; }
   bots.forEach(b => {
     b.stopLossPct = pct;
@@ -7254,6 +8161,7 @@ function busSetSL(pct) {
 
 // ── Take Profit ──
 function busSetTP(pct) {
+  _busDefaults.tp = pct; // new bots inherit the fleet's take profit
   if (!bots.length) { _busStatus('No bots active', false); return; }
   bots.forEach(b => {
     b.takeProfitPct = pct;
@@ -7448,6 +8356,12 @@ function _injectAVControls() {
   const hdr = document.querySelector('.global-header');
   if (!hdr) return;
 
+  // The ACOUSTIC panel may already have rendered its own button set at
+  // DOMContentLoaded (its dedup guard cannot see this set, which only
+  // exists after login). Remove it: this is the single control set.
+  document.getElementById('acoustic-ctrl')?.remove();
+  window.__avControlsInjected = true;
+
   // Hide the legacy music button if it exists
   const legacyMusic = document.getElementById('musicToggleBtn');
   if (legacyMusic) legacyMusic.style.display = 'none';
@@ -7457,18 +8371,32 @@ function _injectAVControls() {
   wrap.style.cssText = 'display:flex;gap:4px;flex-shrink:0';
   const btnStyle = 'width:26px;height:26px;border:1px solid var(--border);border-radius:4px;background:var(--chrome);color:var(--dim);font-size:13px;cursor:pointer;transition:all .15s';
 
-  const sfxOn = typeof SFX !== 'undefined' && SFX.enabled;
-  const voiceOn = typeof VOICE !== 'undefined' && VOICE.enabled;
+  // Initial states come from the ACOUSTIC config — the single source of
+  // truth the toggles drive. Reading the inline engines instead could show
+  // ON while the config (and the sounds the toggles control) said OFF.
+  const sfxOn = typeof ACOUSTIC !== 'undefined' ? ACOUSTIC.getConfig().sfx.enabled : (typeof SFX !== 'undefined' && SFX.enabled);
+  const fxOn = typeof ACOUSTIC !== 'undefined' ? ACOUSTIC.getConfig().fx.enabled : true;
+  const voiceOn = typeof ACOUSTIC !== 'undefined' ? ACOUSTIC.getConfig().voice.enabled : (typeof VOICE !== 'undefined' && VOICE.enabled);
   const audioOn = typeof ACOUSTIC !== 'undefined' && ACOUSTIC.getConfig().audio.enabled;
+  const vol = typeof ACOUSTIC !== 'undefined' ? Math.round((ACOUSTIC.getConfig().sfx.volume||0.5)*100) : 50;
+
+  // Align the inline engines (spin sounds, trade-open announcements) with
+  // the config now, or the button state and the sounds disagree from login.
+  try {
+    if (typeof SFX !== 'undefined' && SFX.enabled !== sfxOn) SFX.toggle();
+    if (typeof VOICE !== 'undefined' && VOICE.enabled !== voiceOn) VOICE.toggle();
+  } catch (e) { /* inline engines not present */ }
 
   wrap.innerHTML = `
     <button id="sfxBtn" style="${btnStyle}" class="${sfxOn?'av-on':''}" title="Sound Effects" aria-label="Toggle Sound Effects" aria-pressed="${sfxOn}"
       onclick="if(typeof ACOUSTIC!=='undefined'){ ACOUSTIC.toggleSFX(); const isOn = ACOUSTIC.getConfig().sfx.enabled; this.classList.toggle('av-on', isOn); this.setAttribute('aria-pressed', isOn); }">🔊</button>
+    <button id="fxBtn" style="${btnStyle}" class="${fxOn?'av-on':''}" title="Visual Effects" aria-label="Toggle Visual Effects" aria-pressed="${fxOn}"
+      onclick="if(typeof ACOUSTIC!=='undefined'){ ACOUSTIC.toggleFX(); const isOn = ACOUSTIC.getConfig().fx.enabled; this.classList.toggle('av-on', isOn); this.setAttribute('aria-pressed', isOn); }">✨</button>
     <button id="voiceBtn" style="${btnStyle}" class="${voiceOn?'av-on':''}" title="Voice Announcements" aria-label="Toggle Voice Announcements" aria-pressed="${voiceOn}"
       onclick="if(typeof ACOUSTIC!=='undefined'){ ACOUSTIC.toggleVOICE(); const isOn = ACOUSTIC.getConfig().voice.enabled; this.classList.toggle('av-on', isOn); this.setAttribute('aria-pressed', isOn); }">🎙️</button>
     <button id="audioBtn" style="${btnStyle}" class="${audioOn?'av-on':''}" title="Acoustic Core Sequencer" aria-label="Toggle Acoustic Core Sequencer" aria-pressed="${audioOn}"
       onclick="if(typeof ACOUSTIC!=='undefined'){ ACOUSTIC.toggleAudio(); const isOn = ACOUSTIC.getConfig().audio.enabled; this.classList.toggle('av-on', isOn); this.setAttribute('aria-pressed', isOn); }">🎹</button>
-    <input id="sfxVol" type="range" min="0" max="100" value="50" title="Sound volume" aria-label="Sound volume"
+    <input id="sfxVol" type="range" min="0" max="100" value="${vol}" title="Sound volume" aria-label="Sound volume"
       style="width:60px;align-self:center;accent-color:var(--cyan)"
       oninput="if(typeof ACOUSTIC!=='undefined'){ ACOUSTIC.setVolume(this.value/100); }">`;
 
@@ -7509,6 +8437,7 @@ document.addEventListener('keydown', function(e) {
 <script src="app-rebuild.js" defer></script>
 <!-- Wallet: WalletCore is the single source of truth for connection + balance sync.
      It MUST load before real-wallet.js so walletState exists for the legacy mirrors. -->
+<script src="services/RegimeService.js" defer></script>
 <script src="crucible-test.js" defer></script>
 <script src="crucible-regime.js" defer></script>
 <script src="regime-strategy-lab.js" defer></script>
@@ -7534,6 +8463,17 @@ document.addEventListener('DOMContentLoaded', function() {
   if (typeof privyInit === 'function') {
     privyInit();
   }
+  // UI fixes 2026-12-01: MoonPay init resolves the publishable key from
+  // /api/config (sandbox only) and loads the widget SDK. Fire-and-forget:
+  // the deposit buttons re-resolve the config before opening anything.
+  if (typeof moonpayInit === 'function') {
+    moonpayInit();
+  }
+  // Safety Controls panel state is server-backed; fetch it once a session
+  // exists (no-op until sign-in — the 10s tick refreshes it after that).
+  if (typeof refreshSafetyState === 'function') {
+    refreshSafetyState();
+  }
 });
 </script>
 <!-- VOICE AGENT MODAL -->
@@ -7543,7 +8483,7 @@ document.addEventListener('DOMContentLoaded', function() {
     <button class="m-close" onclick="toggleVoiceAgent()" aria-label="Close Voice Agent">✕</button>
   </div>
   <div class="va-body">
-    <div class="va-status" id="vaStatus">Connected & Ready</div>
+    <div class="va-status" id="vaStatus">Standby</div>
     <div class="va-visualizer" id="vaVisualizer">
       <div class="va-bar" style="height:15px"></div>
       <div class="va-bar" style="height:25px"></div>
@@ -7855,7 +8795,7 @@ async function sendVoiceCommand() {
     status.textContent = 'Agent Thinking...';
 
     // Real LLM AI Floor Manager
-    const apiKey = getApiKey();
+    const sessionId = getSessionId();
   const systemPrompt = `You are the AI Floor Manager for Trade Arena. You have FULL AGENCY over the trading floor.
 Your goal is to assist the user in managing their fleet of ${bots.length} trading bots.
 
@@ -7884,22 +8824,27 @@ Respond in JSON format:
 }`;
 
   let aiResponse;
+  // aiLive tracks whether the reply really came from the LLM. The old code
+  // parsed every response as a success, so a 503 from the proxy (no API key
+  // on the server) produced "Agent: undefined" while the status still
+  // claimed "Connected & Ready".
+  let aiLive = false;
 
-  if (!apiKey) {
-    // Fallback if no API key
+  if (!sessionId) {
+    // Fallback if not signed in
     aiResponse = {
-      reply: "I'm operating in rule-based fallback mode (no API key). " + (cmd.toLowerCase().includes('balance') ? `Your balance is ${fmtUSD(balance, 2)}.` : "How can I help with the fleet?"),
+      reply: "I'm operating in rule-based fallback mode (not signed in). " + (cmd.toLowerCase().includes('balance') ? `Your balance is ${fmtUSD(balance, 2)}.` : "How can I help with the fleet?"),
       action: cmd.toLowerCase().includes('stop') ? 'EMERGENCY_STOP' : 'NONE'
     };
   } else {
     try {
-      const res = await fetch('https://api.anthropic.com/v1/messages', {
+      // P1 Groq build (2026-11-29): floor manager goes through the
+      // server's /api/claude proxy (Groq gpt-oss-120b) with the session id.
+      const res = await fetch('/api/claude', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'x-api-key': apiKey,
-          'anthropic-version': '2023-06-01',
-          'anthropic-dangerous-direct-browser-access': 'true'
+          'x-session-id': sessionId
         },
         body: JSON.stringify({
           model: 'claude-3-haiku-20240307',
@@ -7907,8 +8852,25 @@ Respond in JSON format:
           messages: [{ role: 'user', content: `USER COMMAND: ${cmd}\n\n${systemPrompt}` }]
         })
       });
-      const data = await res.json();
-      aiResponse = JSON.parse((data.content?.[0]?.text || '{}').replace(/```json|```/g, '').trim());
+      // Fail-closed honesty: the proxy 503s GROQ_API_KEY_NOT_CONFIGURED
+      // when the server has no key (Render has none). Never render the
+      // error body as a reply, and never claim "Connected & Ready" then.
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => ({}));
+        const noKey = res.status === 503 && errBody.error === 'GROQ_API_KEY_NOT_CONFIGURED';
+        aiResponse = {
+          reply: noKey
+            ? "I'm operating in rule-based fallback mode (no API key on the server). I can still help with the fleet using local rules — try asking for the balance or to stop the bots."
+            : "I'm having trouble connecting to my cognitive core, but I'm still monitoring the telemetry.",
+          action: 'NONE'
+        };
+        status.textContent = noKey ? 'AI offline — no API key' : 'AI unreachable';
+      } else {
+        const data = await res.json();
+        aiResponse = JSON.parse((data.content?.[0]?.text || '{}').replace(/```json|```/g, '').trim());
+        if (!aiResponse.reply) aiResponse.reply = "I couldn't parse the AI reply, but I'm still monitoring the telemetry.";
+        aiLive = true;
+      }
     } catch (e) {
       console.error('Floor Manager LLM Error:', e);
       aiResponse = { reply: "I'm having trouble connecting to my cognitive core, but I'm still monitoring the telemetry.", action: 'NONE' };
@@ -7938,7 +8900,9 @@ Respond in JSON format:
     agentMsg.appendChild(document.createTextNode(aiResponse.reply));
     chat.appendChild(agentMsg);
     chat.scrollTop = chat.scrollHeight;
-    status.textContent = 'Connected & Ready';
+    // Only claim "Connected & Ready" when the LLM actually answered.
+    // The 503/no-key branch above already set an honest status.
+    if (aiLive) status.textContent = 'Connected & Ready';
 
     if (typeof VOICE !== 'undefined' && VOICE.enabled) {
       VOICE.speak(aiResponse.reply);
@@ -8136,17 +9100,20 @@ function saveProfile() {
 }
 
 function loadAccountStats() {
-  // Load from localStorage or compute from trade history
-  const trades = JSON.parse(localStorage.getItem('tradeArenaTrades') || '[]');
+  // Derive from the live session state — the same closedTrades, bots and
+  // totalPnl the rest of the app renders. The old version read a
+  // localStorage key ('tradeArenaTrades') that nothing ever wrote and
+  // counted '.bot-card' elements that don't exist (bots render as
+  // '.machine'), so it always showed zeros while trades were logging.
+  const trades = closedTrades.filter(t => t.method !== 'HOLD');
   const totalTrades = trades.length;
-  const wins = trades.filter(t => t.profit > 0).length;
+  const wins = trades.filter(t => t.isWin).length;
   const winRate = totalTrades > 0 ? Math.round((wins / totalTrades) * 100) : 0;
-  const totalPnL = trades.reduce((sum, t) => sum + (t.profit || 0), 0);
-  const activeBots = document.querySelectorAll('.bot-card').length || 0;
-  
+  const activeBots = bots.length;
+
   document.getElementById('statTotalTrades').textContent = totalTrades;
   document.getElementById('statWinRate').textContent = winRate + '%';
-  document.getElementById('statTotalPnL').textContent = fmtUSD(totalPnL,2);
+  document.getElementById('statTotalPnL').textContent = fmtUSD(totalPnl,2);
   document.getElementById('statActiveBots').textContent = activeBots;
 }
 
@@ -8245,7 +9212,11 @@ function formatSecret(secret) {
 function exportAccountData() {
   const data = {
     profile: JSON.parse(localStorage.getItem('tradeArenaProfile') || '{}'),
-    trades: JSON.parse(localStorage.getItem('tradeArenaTrades') || '[]'),
+    // Live session trades, not the 'tradeArenaTrades' localStorage key
+    // nothing ever wrote — the export used to always contain an empty
+    // trades array while the session had real closed trades.
+    trades: closedTrades,
+    openPositions: openPositions.map(p => ({...p, exitTimer: undefined})),
     settings: {},
     exportedAt: new Date().toISOString()
   };

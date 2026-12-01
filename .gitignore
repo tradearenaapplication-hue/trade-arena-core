@@ -47,3 +47,24 @@ data/scan-history.UNTRUSTED-*.jsonl
 # Must never be committed: a committed "engaged" state would halt a fresh
 # deploy until an admin disengages it.
 data/kill-switch.json
+
+# Risk service runtime state (Phase 7). Daily P&L, equity/peak, per-bot
+# halts and the arb gas budget. A halt must survive a restart, so this is
+# persisted — but it is local state, not source, and must never be
+# committed: a committed halted-bot or drawdown-review state would carry
+# another install's risk decisions into a fresh deploy.
+data/risk-state.json
+
+# MetaMask agent-wallet token (preconditions, 2026-11-30). A live credential
+# that was tracked in git; untracked, must be rotated on MetaMask's side.
+mm_token.txt
+
+# Bot registry (preconditions, 2026-11-30). Runtime state: bots now live in
+# data/trade_arena.json; root users.json is retired.
+users.json
+
+# Execution order store (Phase 8). Idempotency records for submitted
+# orders (client order id -> status/result). Runtime state that changes on
+# every trade; never commit — a committed store would make a fresh deploy
+# believe orders were already submitted.
+data/execution-orders.json

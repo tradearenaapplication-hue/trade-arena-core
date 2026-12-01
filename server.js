@@ -21,6 +21,7 @@ const cors = require('cors');
 const crypto = require('crypto');
 const axios = require('axios');
 const db = require('./data/database');
+const { GROQ_CHAT_URL, translateAnthropicToGroq, translateGroqToAnthropic } = require('./groq-proxy');
 const ethers = require('ethers');
 const rateLimit = require('express-rate-limit');
 const WebSocket = require('websocket').w3cwebsocket;
@@ -42,6 +43,16 @@ try {
 // has already been declared` - so the server could not boot at all.)
 const app = express();
 
+// Fail-safe DRY_RUN default (preconditions, 2026-11-30; shared helper,
+// Phase 7): the app is demo/paper-only unless DRY_RUN is EXPLICITLY set
+// to 'false'. Every endpoint that reports a mode must use this helper, so
+// an unset DRY_RUN can never report LIVE in one place and DRY_RUN in
+// another (it used to: /api/version defaulted to DRY_RUN while
+// /api/bot/autonomous-status defaulted to LIVE, and the on-chain engine
+// defaulted to LIVE when a key existed). One definition, in
+// services/dry-run.js, required here and by the engine.
+const { isDryRunMode } = require('./services/dry-run');
+
 // Security headers via helmet. The canonical hand-tuned CSP (wallet RPC hosts,
 // Privy, hCaptcha, CoinGecko, 0x, frankfurter, AI APIs...) is passed INTO
 // helmet (fixes CodeQL js/insecure-helmet-configuration #650 which flags
@@ -56,7 +67,7 @@ app.use(helmet({
         'style-src': ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
         'font-src': ["'self'", 'https://fonts.gstatic.com'],
         'img-src': ["'self'", 'data:', 'https:'],
-        'connect-src': ["'self'", 'https://api.frankfurter.app', 'https://api.frankfurter.dev', 'https://api.anthropic.com', 'https://api.openai.com', 'https://generativelanguage.googleapis.com', 'https://api.coingecko.com', 'https://api.0x.org', 'https://mainnet.base.org', 'https://base-rpc.publicnode.com', 'https://base.drpc.org', 'https://ethereum-rpc.publicnode.com', 'https://eth.drpc.org', 'https://1rpc.io', 'https://arb1.arbitrum.io', 'https://arbitrum-one-rpc.publicnode.com', 'https://arbitrum.drpc.org', 'https://mainnet.optimism.io', 'https://optimism-rpc.publicnode.com', 'https://optimism.drpc.org', 'https://polygon-bor-rpc.publicnode.com', 'https://polygon.drpc.org', 'https://bsc-dataseed.binance.org', 'https://bsc-rpc.publicnode.com', 'https://bsc.drpc.org', 'https://*.alchemyapi.io', 'https://cdn.jsdelivr.net', 'https://auth.privy.io', 'https://explorer-api.walletconnect.com', 'https://9cc5aa622a7b.w.hcaptcha.com', 'https://js.hcaptcha.com', 'https://hcaptcha.com'],
+        'connect-src': ["'self'", 'https://api.frankfurter.app', 'https://api.frankfurter.dev', 'https://api.openai.com', 'https://generativelanguage.googleapis.com', 'https://api.coingecko.com', 'https://api.0x.org', 'https://mainnet.base.org', 'https://base-rpc.publicnode.com', 'https://base.drpc.org', 'https://ethereum-rpc.publicnode.com', 'https://eth.drpc.org', 'https://1rpc.io', 'https://arb1.arbitrum.io', 'https://arbitrum-one-rpc.publicnode.com', 'https://arbitrum.drpc.org', 'https://mainnet.optimism.io', 'https://optimism-rpc.publicnode.com', 'https://optimism.drpc.org', 'https://polygon-bor-rpc.publicnode.com', 'https://polygon.drpc.org', 'https://bsc-dataseed.binance.org', 'https://bsc-rpc.publicnode.com', 'https://bsc.drpc.org', 'https://*.alchemyapi.io', 'https://cdn.jsdelivr.net', 'https://auth.privy.io', 'https://explorer-api.walletconnect.com', 'https://9cc5aa622a7b.w.hcaptcha.com', 'https://js.hcaptcha.com', 'https://hcaptcha.com'],
         'frame-src': ["'self'", 'https://auth.privy.io', 'https://newassets.hcaptcha.com', 'https://js.hcaptcha.com', 'https://hcaptcha.com'],
         'child-src': ["'self'", 'https://auth.privy.io', 'https://newassets.hcaptcha.com', 'https://js.hcaptcha.com', 'https://hcaptcha.com']
     } },
@@ -720,7 +731,7 @@ async function coingeckoGet(url, { timeout = 8000, cacheTtlMs = CG_CACHE_TTL_MS,
     const now = Date.now();
     const cached = cgServerCache.get(url);
     if (cached && now - cached.at < (cached.ttlMs ?? cacheTtlMs)) {
-        return { data: cached.data, stale: false };
+        return { data: cached.data, stale: false, at: cached.at };
     }
     if (cgInflight.has(url)) return cgInflight.get(url);
 
@@ -728,8 +739,9 @@ async function coingeckoGet(url, { timeout = 8000, cacheTtlMs = CG_CACHE_TTL_MS,
         const headers = coingeckoHeaders();
         try {
             const resp = await axios.get(url, { timeout, headers });
-            cgServerCache.set(url, { at: Date.now(), data: resp.data, ttlMs: cacheTtlMs });
-            return { data: resp.data, stale: false };
+            const at = Date.now();
+            cgServerCache.set(url, { at, data: resp.data, ttlMs: cacheTtlMs });
+            return { data: resp.data, stale: false, at };
         } catch (e) {
             const status = e?.response?.status;
             if (retryOnce && status === 429) {
@@ -744,8 +756,9 @@ async function coingeckoGet(url, { timeout = 8000, cacheTtlMs = CG_CACHE_TTL_MS,
                 await sleep(waitMs);
                 try {
                     const resp = await axios.get(url, { timeout, headers });
-                    cgServerCache.set(url, { at: Date.now(), data: resp.data, ttlMs: cacheTtlMs });
-                    return { data: resp.data, stale: false };
+                    const at = Date.now();
+                    cgServerCache.set(url, { at, data: resp.data, ttlMs: cacheTtlMs });
+                    return { data: resp.data, stale: false, at };
                 } catch (e2) {
                     console.warn(`[CoinGecko] retry failed for ${url}:`, e2.message);
                 }
@@ -754,9 +767,12 @@ async function coingeckoGet(url, { timeout = 8000, cacheTtlMs = CG_CACHE_TTL_MS,
             }
             // Stale is better than zero: an old price keeps the wallet from
             // being valued at $0 and the trading balance at the $50 default.
+            // The `at` is the ORIGINAL fetch time, so callers that need real
+            // freshness (the feed service, the risk gate) can measure the age
+            // instead of trusting that a served value is current.
             if (cached) {
                 console.warn(`[CoinGecko] serving STALE price for ${url} (${Math.round((now - cached.at) / 1000)}s old)`);
-                return { data: cached.data, stale: true };
+                return { data: cached.data, stale: true, at: cached.at };
             }
             throw e;
         } finally {
@@ -792,6 +808,31 @@ async function fetchCoinGeckoPrice(symbol) {
     } catch (e) {
         console.warn(`[Price] Failed to fetch ${symbol}:`, e.message);
         return null;
+    }
+}
+
+/**
+ * Phase 2: the same lookup with freshness attached — the price, the time
+ * the underlying data was actually fetched, and whether it is a stale
+ * cache serve. The data-feed service uses this as its spot provider, so
+ * the risk gate can measure the real age of a price instead of trusting
+ * that a served value is current. Wallet-valuation callers keep using
+ * fetchCoinGeckoPrice (stale-serving is deliberate there, and labelled).
+ */
+async function fetchCoinGeckoPriceDetailed(symbol) {
+    const coinMap = {
+        'WETH': 'ethereum', 'ETH': 'ethereum', 'USDC': 'usd-coin',
+        'ARB': 'arbitrum', 'OP': 'optimism', 'BTC': 'bitcoin',
+        'SOL': 'solana', 'ADA': 'cardano', 'XRP': 'ripple', 'PEPE': 'pepe',
+    };
+    const coinId = coinMap[symbol];
+    if (!coinId) return { price: null, fetchedAt: null, stale: true };
+    try {
+        const { data, stale, at } = await coingeckoGet(singlePriceUrl(coinId));
+        return { price: data?.[coinId]?.usd ?? null, fetchedAt: at ?? null, stale: !!stale, source: 'coingecko-cache' };
+    } catch (e) {
+        console.warn(`[Price] Failed to fetch ${symbol}:`, e.message);
+        return { price: null, fetchedAt: null, stale: true };
     }
 }
 
@@ -859,6 +900,90 @@ async function batchPricesFromCache(ids) {
     return { prices, stale, missing };
 }
 
+// Phase 2 — the data-feed service (services/DataFeedService.js): one home
+// for spot, funding, open interest, orderbook and liquidation feeds, with
+// per-feed freshness and fail-closed staleness. Spot is served by the
+// existing CoinGecko cache above (one price path, not a second one);
+// funding/OI/orderbook/liquidations come from OKX / Hyperliquid / Binance
+// US public APIs, with Coinglass as an optional keyed provider. No feed
+// here ever invents a value: an unsourceable feed reports unavailable.
+const { DataFeedService, FEED_MAX_AGE_MS } = require('./services/DataFeedService.js');
+let dataFeedService = new DataFeedService({
+    spotProvider: async (sym) => fetchCoinGeckoPriceDetailed(sym),
+    coinglassApiKey: process.env.COINGLASS_API_KEY || null,
+});
+app.dataFeedService = dataFeedService;
+// Test seam (same pattern as the worker's setRiskService): lets tests swap
+// in a fake feed service so endpoint behaviour can be verified without the
+// live network.
+app.setDataFeedService = (svc) => {
+    dataFeedService = svc || dataFeedService;
+    app.dataFeedService = dataFeedService;
+};
+
+// Phase 3 — the regime service (services/RegimeService.js): one canonical
+// classifier (BULL/BEAR/CHOP/HIGH_VOL) + the strategy/method gate tables,
+// fed by the Phase 2 feed service (spot freshness, fail-closed) and real
+// CoinGecko candles. The matrix (services/MarketForceMatrix.js) reads the
+// same candles + snapshot. Neither invents a value: a stale feed or missing
+// candles makes the regime/matrix endpoints 503, never a guessed label.
+const { RegimeService } = require('./services/RegimeService.js');
+const { MarketForceMatrix } = require('./services/MarketForceMatrix.js');
+let regimeService = new RegimeService({ dataFeedService });
+let forceMatrix = new MarketForceMatrix();
+app.regimeService = regimeService;
+app.forceMatrix = forceMatrix;
+// Test seams (same pattern as setDataFeedService): lets tests swap in fake
+// services so endpoint behaviour can be verified without the live network.
+app.setRegimeService = (svc) => {
+    regimeService = svc || regimeService;
+    app.regimeService = regimeService;
+};
+app.setForceMatrix = (m) => {
+    forceMatrix = m || forceMatrix;
+    app.forceMatrix = forceMatrix;
+};
+
+// Phase 6 — Monte Carlo simulation (services/MonteCarloService.js, audit
+// §8.6): filtered historical simulation over real candles (RegimeService
+// candles + per-bar regime labels), exposed as an on-demand endpoint and as
+// an ADVISORY record in the risk service (it never vetoes). The service is
+// pure computation — no network, no wallet — so it needs no feed service of
+// its own; the endpoints enforce the Phase 2/3 staleness rules before it runs.
+const { MonteCarloService, logReturns: mcLogReturns } = require('./services/MonteCarloService.js');
+let monteCarloService = new MonteCarloService();
+app.monteCarloService = monteCarloService;
+// Test seam (same pattern as setDataFeedService): lets tests swap in a fake
+// service so endpoint behaviour can be verified without real candles.
+app.setMonteCarloService = (svc) => {
+    monteCarloService = svc || monteCarloService;
+    app.monteCarloService = monteCarloService;
+};
+
+// Phase 6 evolution half — recursive self-learning (services/
+// EvolutionService.js + services/LabResultsStore.js, audit §8.6): the
+// ELO tournament's generational loop, run server-side when an ELO sync
+// crosses a generation boundary. The service is pure computation over
+// ELO state — no network, no wallet, no trade path — so it cannot enable
+// live trading or touch a risk limit. The lab store is read-only: it
+// indexes the repo's ROUND result docs so every generation event carries
+// the lab gate snapshot (0 passes) next to any selection.
+const { EvolutionService } = require('./services/EvolutionService.js');
+const { LabResultsStore } = require('./services/LabResultsStore.js');
+let labResultsStore = new LabResultsStore({ rootDir: __dirname });
+let evolutionService = new EvolutionService({ labStore: labResultsStore });
+app.evolutionService = evolutionService;
+app.labResultsStore = labResultsStore;
+// Test seam (same pattern as setMonteCarloService).
+app.setEvolutionService = (svc) => {
+    evolutionService = svc || evolutionService;
+    app.evolutionService = evolutionService;
+};
+app.setLabResultsStore = (store) => {
+    labResultsStore = store || labResultsStore;
+    app.labResultsStore = labResultsStore;
+};
+
 // Initialize provider
 const provider = new ethers.JsonRpcProvider(RPC_URL);
 
@@ -890,7 +1015,11 @@ const maintenanceLogLimiter = rateLimit({
     message: { success: false, error: 'Too many maintenance log requests, please try again later.' }
 });
 
-app.post('/api/maintenance/log', maintenanceLogLimiter, (req, res) => {
+app.post('/api/maintenance/log', maintenanceLogLimiter, requireSession, (req, res) => {
+    // Phase 8: this endpoint appends to the repo's maintenance log, so it
+    // is no longer anonymous — a session is required (rate limit still
+    // applies on top). The caller is an agent process, which signs in and
+    // sends its session id like any other protected caller.
     try {
         const { agent, message, level } = req.body || {};
         if (typeof agent !== 'string' || !agent || typeof message !== 'string' || !message) {
@@ -931,7 +1060,100 @@ app.post('/api/maintenance/log', maintenanceLogLimiter, (req, res) => {
  * User Account, Session & Trade Log Database Endpoints
  */
 
-app.post('/api/user/signin', (req, res) => {
+// ===== SESSION AUTH (P1 Groq agents build, 2026-11-29) =====
+//
+// Until now the per-address endpoints below were unauthenticated: anyone
+// who knew (or guessed) an address could read or overwrite that address's
+// state, ELO and trade logs, and anyone on the internet could burn the
+// server's LLM key through POST /api/claude. That gap is closed here.
+//
+// The token is the session id minted by POST /api/user/signin (or
+// /api/user/login for demo/email logins) and returned as `session.id`.
+// The browser stores it in localStorage ('ta_session_id') and sends it as
+// the `x-session-id` header (or `sessionId` in a JSON body) on every
+// protected call. The id is `session_<ms>_<16 hex>` from
+// crypto.randomBytes — unguessable in practice — and the lookup is the
+// same db.getSession() the signin flow already uses, so no new auth
+// system was invented for this.
+//
+// requireSessionAddress additionally binds the address in the URL, query
+// or body to the session's address, so a session for address A can never
+// read or write address B's data. Demo logins use the email as the key,
+// so the same binding holds for them.
+function requireSession(req, res, next) {
+    const supplied = String(
+        (req.headers && (req.headers['x-session-id'] || req.headers['X-Session-Id'])) ||
+        (req.body && req.body.sessionId) ||
+        ''
+    ).trim();
+    if (!supplied) {
+        return res.status(401).json({ success: false, error: 'Session required. Sign in first, then send the session id as the x-session-id header.' });
+    }
+    let session = null;
+    try {
+        session = db.getSession(supplied);
+    } catch (e) {
+        session = null;
+    }
+    if (!session || session.status !== 'ACTIVE') {
+        return res.status(401).json({ success: false, error: 'Unknown or inactive session. Sign in again.' });
+    }
+    req.session = session;
+    return next();
+}
+
+function requireSessionAddress(req, res, next) {
+    const claimed = String(
+        (req.params && req.params.address) ||
+        (req.query && req.query.address) ||
+        (req.body && req.body.address) ||
+        ''
+    ).trim().toLowerCase();
+    if (!claimed) {
+        return res.status(400).json({ success: false, error: 'Address required' });
+    }
+    if (!req.session || String(req.session.address || '').toLowerCase() !== claimed) {
+        return res.status(403).json({ success: false, error: 'This session does not belong to that address.' });
+    }
+    return next();
+}
+
+// Phase 8 (2026-11-30): requireSessionOwnerAddress — the same binding as
+// requireSessionAddress, but the claim may live in body.userAddress
+// (bot create/register) as well as body.address / params / query. Used for
+// the state-changing endpoints the audit (§7.2 #8) flagged as
+// unauthenticated, where the caller supplies the owner's address in the
+// body rather than the URL.
+function requireSessionOwnerAddress(req, res, next) {
+    const claimed = String(
+        (req.params && req.params.address) ||
+        (req.query && req.query.address) ||
+        (req.body && (req.body.address || req.body.userAddress)) ||
+        ''
+    ).trim().toLowerCase();
+    if (!claimed) {
+        return res.status(400).json({ success: false, error: 'Address required' });
+    }
+    if (!req.session || String(req.session.address || '').toLowerCase() !== claimed) {
+        return res.status(403).json({ success: false, error: 'This session does not belong to that address.' });
+    }
+    return next();
+}
+
+// Phase 8 (2026-11-30): POST /api/user/signin and /api/user/login are the
+// auth entry points, so they cannot require a session (chicken-and-egg).
+// They stay public by design and are rate-limited instead, so session ids
+// cannot be farmed at scale. 100 attempts per IP per 15 minutes is
+// generous for real sign-ins and tight enough to blunt automation.
+const signinRateLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000, // 15 minutes
+    max: 100, // limit sign-in attempts per IP per window
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { success: false, error: 'Too many sign-in attempts, please try again later.' }
+});
+
+app.post('/api/user/signin', signinRateLimiter, (req, res) => {
     try {
         const { address, provider, name, holdings, sessionData } = req.body || {};
         if (!address) {
@@ -958,7 +1180,7 @@ app.post('/api/user/signin', (req, res) => {
 // never existed — every MetaMask/Demo login therefore logged a 404 and fell
 // back to local-only state. Alias them to the canonical handlers so logins
 // persist server-side.
-app.post('/api/user/login', (req, res) => {
+app.post('/api/user/login', signinRateLimiter, (req, res) => {
     try {
         // Demo logins send { email, provider:'demo' } with no wallet address;
         // use the email as the stable key so the row persists per guest.
@@ -977,7 +1199,7 @@ app.post('/api/user/login', (req, res) => {
     }
 });
 
-app.post('/api/user/balance', (req, res) => {
+app.post('/api/user/balance', requireSession, requireSessionOwnerAddress, function handleUserBalance(req, res) {
     try {
         const { userId, address, balance } = req.body || {};
         const key = address || userId;
@@ -992,7 +1214,7 @@ app.post('/api/user/balance', (req, res) => {
     }
 });
 
-app.get('/api/user/session', (req, res) => {
+app.get('/api/user/session', requireSession, requireSessionAddress, (req, res) => {
     try {
         const { address } = req.query;
         if (!address) {
@@ -1013,7 +1235,7 @@ app.get('/api/user/session', (req, res) => {
     }
 });
 
-app.post('/api/user/tradelog', (req, res) => {
+app.post('/api/user/tradelog', requireSession, requireSessionAddress, (req, res) => {
     try {
         const { address, agentId, botName, action, symbol, amount, pnl, details, positionId, ...extra } = req.body || {};
         if (!address) {
@@ -1051,7 +1273,7 @@ app.post('/api/user/tradelog', (req, res) => {
     }
 });
 
-app.get('/api/user/tradelogs', (req, res) => {
+app.get('/api/user/tradelogs', requireSession, requireSessionAddress, (req, res) => {
     try {
         const { address } = req.query;
         if (!address) {
@@ -1256,7 +1478,7 @@ app.get('/api/accounting/:address/reconcile', async (req, res) => {
 });
 
 
-app.get('/api/user/state/:address', (req, res) => {
+app.get('/api/user/state/:address', requireSession, requireSessionAddress, (req, res) => {
     try {
         const { address } = req.params;
         if (!address) {
@@ -1273,7 +1495,7 @@ app.get('/api/user/state/:address', (req, res) => {
     }
 });
 
-app.post('/api/user/state/:address', (req, res) => {
+app.post('/api/user/state/:address', requireSession, requireSessionAddress, (req, res) => {
     try {
         const { address } = req.params;
         const { state } = req.body || {};
@@ -1288,6 +1510,210 @@ app.post('/api/user/state/:address', (req, res) => {
     } catch (err) {
         console.error('Error in /api/user/state POST:', err);
         res.status(500).json({ success: false, error: 'Internal server error saving user state' });
+    }
+});
+
+// ===== ELO TOURNAMENT STATE (server-side) =====
+//
+// The browser ELO engine used to live in localStorage only, so every device
+// ran a separate tournament and clearing storage reset it. These endpoints
+// persist the full ELO state (ratings, matches, wins/losses, generation,
+// history) per address in trade_arena.json, and aggregate it into a shared
+// leaderboard. Same per-address pattern as /api/user/state — since the P1
+// Groq build (2026-11-29) both routes require a session (requireSession)
+// bound to the same address (requireSessionAddress), so one address can no
+// longer read or overwrite another's ELO. See ROUND-ELO-BUILD.md and
+// ROUND-P1-GROQ.md.
+
+const ELO_AGENTS = ['mom', 'vol', 'pol', 'sen', 'risk'];
+const ELO_MIN_RATING = 800;
+const ELO_MAX_RATING = 2400;
+const ELO_INITIAL_RATING = 1200;
+
+// Clamp and complete an ELO state sent by a client, so a corrupt or partial
+// save can never drop agents out of the tournament or smuggle in a rating
+// outside the 800–2400 band. Mirrors the browser's normalizeState().
+function normalizeEloState(input) {
+    const parsed = (input && typeof input === 'object' && !Array.isArray(input)) ? input : {};
+    const agents = {};
+    for (const key of ELO_AGENTS) {
+        const saved = (parsed.agents && typeof parsed.agents[key] === 'object' && parsed.agents[key]) || {};
+        const rating = Number(saved.rating);
+        const num = (v) => {
+            const n = Number(v);
+            return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 0;
+        };
+        const matches = num(saved.matches);
+        let wins = num(saved.wins);
+        let losses = num(saved.losses);
+        if (wins + losses > matches) { wins = 0; losses = 0; }
+        agents[key] = {
+            rating: Number.isFinite(rating)
+                ? Math.max(ELO_MIN_RATING, Math.min(ELO_MAX_RATING, rating))
+                : ELO_INITIAL_RATING,
+            matches,
+            wins,
+            losses
+        };
+    }
+    return {
+        generation: Number.isFinite(Number(parsed.generation)) ? Math.max(0, Math.floor(Number(parsed.generation))) : 0,
+        agents,
+        history: Array.isArray(parsed.history) ? parsed.history.filter(h => h && typeof h === 'object').slice(-200) : []
+    };
+}
+
+app.get('/api/user/elo/:address', requireSession, requireSessionAddress, (req, res) => {
+    try {
+        const { address } = req.params;
+        if (!address) {
+            return res.status(400).json({ success: false, error: 'Address parameter required' });
+        }
+        const record = db.getEloState(address);
+        res.json({
+            success: true,
+            elo: record ? record.elo : null,
+            updatedAt: record ? record.updatedAt : null
+        });
+    } catch (err) {
+        console.error('Error in /api/user/elo GET:', err);
+        res.status(500).json({ success: false, error: 'Internal server error fetching ELO state' });
+    }
+});
+
+app.post('/api/user/elo/:address', requireSession, requireSessionAddress, (req, res) => {
+    try {
+        const { address } = req.params;
+        const body = req.body || {};
+        const incoming = body.elo || body.state;
+        if (!address) {
+            return res.status(400).json({ success: false, error: 'Address parameter required' });
+        }
+        if (!incoming || typeof incoming !== 'object' || Array.isArray(incoming)) {
+            return res.status(400).json({ success: false, error: 'ELO state object required in body.elo' });
+        }
+        const saved = db.saveEloState(address, normalizeEloState(incoming));
+        // Evolution (audit §8.6): when this sync crosses a generation
+        // boundary the evolution loop runs on the saved ELO state — real
+        // generational selection, PIPs, retirement, ancestry. It is
+        // deliberately fault-isolated: if evolution throws, the ELO save
+        // above still stands and the client still gets its 200. Evolution
+        // runs on closed PAPER trades only (ELO matches are recorded only
+        // when a paper/demo trade closes); it never touches execution.
+        let evolution = null;
+        try {
+            const prior = db.getEvolutionState(address);
+            const result = evolutionService.processEloSync(saved.elo, prior ? prior.evolution : null, address);
+            if (result && result.state) db.saveEvolutionState(address, result.state);
+            evolution = result ? result.summary : null;
+        } catch (evoErr) {
+            console.error('Evolution processing failed (ELO save unaffected):', evoErr && evoErr.message);
+            evolution = { processed: 0, error: 'evolution failed; ELO state saved' };
+        }
+        res.json({
+            success: true,
+            elo: saved.elo,
+            updatedAt: saved.updatedAt,
+            evolution
+        });
+    } catch (err) {
+        console.error('Error in /api/user/elo POST:', err);
+        res.status(500).json({ success: false, error: 'Internal server error saving ELO state' });
+    }
+});
+
+// Evolution state (audit §8.6): the per-address generational record —
+// current strategy versions + genomes, generation events (with their
+// noise labels), open PIPs, retired versions, ancestry. Same session
+// guard as the ELO endpoints: one address reads only its own tournament.
+app.get('/api/evolution/:address', requireSession, requireSessionAddress, (req, res) => {
+    try {
+        const { address } = req.params;
+        if (!address) {
+            return res.status(400).json({ success: false, error: 'Address parameter required' });
+        }
+        const record = db.getEvolutionState(address);
+        res.json({
+            success: true,
+            evolution: record ? record.evolution : null,
+            labGate: labResultsStore.getSummary().totals,
+            updatedAt: record ? record.updatedAt : null
+        });
+    } catch (err) {
+        console.error('Error in /api/evolution GET:', err);
+        res.status(500).json({ success: false, error: 'Internal server error fetching evolution state' });
+    }
+});
+
+// Lab results index (audit §8.6): the machine-readable record of the
+// lab's own verdicts — every indexed ROUND result doc, the failed
+// families, and the cumulative gate totals. Public: it is a research
+// record, the same class of information as the leaderboard. Read-only:
+// the store never writes to a lab file.
+app.get('/api/lab-results', (req, res) => {
+    try {
+        res.json({ success: true, ...labResultsStore.getSummary() });
+    } catch (err) {
+        console.error('Error in /api/lab-results GET:', err);
+        res.status(500).json({ success: false, error: 'Internal server error reading lab results' });
+    }
+});
+
+// Shared leaderboard: every address's tournament, aggregated. Per-agent
+// averages across users, plus per-user rows sorted by average rating.
+app.get('/api/leaderboard', (req, res) => {
+    try {
+        const records = db.getAllEloStates();
+        const agentAgg = {};
+        for (const key of ELO_AGENTS) {
+            agentAgg[key] = { ratingSum: 0, matches: 0, wins: 0, losses: 0, users: 0 };
+        }
+        const users = [];
+        for (const rec of records) {
+            if (!rec || !rec.elo || !rec.elo.agents) continue;
+            let ratingSum = 0;
+            let totalMatches = 0;
+            let totalWins = 0;
+            const agents = {};
+            for (const key of ELO_AGENTS) {
+                const a = rec.elo.agents[key];
+                if (!a) continue;
+                ratingSum += a.rating || 0;
+                totalMatches += a.matches || 0;
+                totalWins += a.wins || 0;
+                agents[key] = { rating: a.rating, matches: a.matches || 0, wins: a.wins || 0, losses: a.losses || 0 };
+                agentAgg[key].ratingSum += a.rating || 0;
+                agentAgg[key].matches += a.matches || 0;
+                agentAgg[key].wins += a.wins || 0;
+                agentAgg[key].losses += a.losses || 0;
+                agentAgg[key].users += 1;
+            }
+            users.push({
+                address: rec.address,
+                generation: rec.elo.generation || 0,
+                avgRating: Math.round(ratingSum / ELO_AGENTS.length),
+                totalMatches,
+                totalWins,
+                updatedAt: rec.updatedAt,
+                agents
+            });
+        }
+        users.sort((a, b) => b.avgRating - a.avgRating || b.totalMatches - a.totalMatches);
+        const agents = {};
+        for (const key of ELO_AGENTS) {
+            const agg = agentAgg[key];
+            agents[key] = {
+                avgRating: agg.users ? Math.round(agg.ratingSum / agg.users) : ELO_INITIAL_RATING,
+                matches: agg.matches,
+                wins: agg.wins,
+                losses: agg.losses,
+                users: agg.users
+            };
+        }
+        res.json({ success: true, users: users.slice(0, 50), agents, totalUsers: users.length });
+    } catch (err) {
+        console.error('Error in /api/leaderboard:', err);
+        res.status(500).json({ success: false, error: 'Internal server error building leaderboard' });
     }
 });
 
@@ -1333,14 +1759,21 @@ app.get('/api/version', (req, res) => {
         }
         if (!commit) commit = 'local';
         else commit = commit.slice(0, 7);
-        const mode = process.env.DRY_RUN === 'true' ? 'DRY_RUN' : 'LIVE';
+        // Fail-safe default: the app is demo/paper-only unless DRY_RUN is
+        // EXPLICITLY set to 'false'. Previously an unset DRY_RUN reported
+        // LIVE on a demo-only install, so the header badge lied.
+        const mode = isDryRunMode() ? 'DRY_RUN' : 'LIVE';
         res.setHeader('Cache-Control', 'no-store');
         res.json({
             success: true,
             version: pkgVersion,
             commit,
             mode,
-            display: `v${pkgVersion}-${commit} · ${mode}`,
+            // Human-readable mode in the display string: the raw token
+            // DRY_RUN is jargon on a badge, and the old display read
+            // "LIVE" on a demo-only install. The raw mode field stays for
+            // machines; the strip says DEMO · paper when in demo mode.
+            display: `v${pkgVersion}-${commit} · ${mode === 'DRY_RUN' ? 'DEMO · paper' : mode}`,
             builtAt: new Date().toISOString()
         });
     } catch (e) {
@@ -1422,6 +1855,10 @@ const PUBLIC_CLIENT_CONFIG = {
     // Legacy alias: public/privy-client.js still reads `privyAppId`. Keep both
     // so old and new clients work during the migration window.
     privyAppId: () => process.env.PRIVY_CLIENT_ID || process.env.PRIVY_APP_ID || '',
+    // MoonPay publishable key ONLY (pk_test_ / pk_live_). A publishable key
+    // is public by design — the widget needs it in the browser. The webhook
+    // secret (MOONPAY_WEBHOOK_SECRET) is never in this allowlist.
+    moonpayPublishableKey: () => process.env.MOONPAY_API_KEY || '',
 };
 
 app.get('/api/config', (req, res) => {
@@ -1555,6 +1992,32 @@ function resetKillSwitchState() {
 
 loadKillSwitchState();
 
+// ===== PHASE 7 — INDEPENDENT RISK SERVICE (brief Engine 14; audit §8.7) =====
+//
+// One shared RiskManagementService instance for the whole server process.
+// It is the independent veto gate: every trade decision (manual swap below,
+// AutonomousWorker fills, flashloan arb via the execution service) must
+// pass it before execution. Risk used to be a voter/veto INSIDE the
+// consensus; this service is separate and cannot be outvoted.
+//
+// haltProvider wires the kill-switch in: an engaged halt vetoes every new
+// approval immediately. The worker gets this same instance injected at boot
+// (see the AUTONOMOUS WORKER block) so the server and the worker never
+// disagree about daily P&L, halts or drawdown.
+//
+// Limits come from the worker's legacy env vars where they exist
+// (MAX_TRADE_USD etc.) so the shared instance enforces exactly the limits
+// the worker was configured with; RISK_* env vars (see .env.example) tune
+// the rest. Nothing here enables trading — Mode 5 stays off.
+const RiskManagementService = require('./services/RiskManagementService');
+const riskService = new RiskManagementService({
+    haltProvider: () => killSwitchState.engaged,
+    maxTradeUsd: Number(process.env.MAX_TRADE_USD || 500),
+    maxPositionUsd: Number(process.env.MAX_POSITION_USD || 1000),
+    maxDailySpendUsd: Number(process.env.MAX_DAILY_LOSS_USD || 100),
+    maxOpenPositions: Number(process.env.MAX_OPEN_POSITIONS || 5)
+});
+
 function isKillSwitchAdmin(req) {
     const configured = (process.env.ADMIN_TOKEN || '').trim();
     if (!configured) return { ok: false, status: 503, error: 'ADMIN_TOKEN_NOT_CONFIGURED' };
@@ -1629,14 +2092,14 @@ async function tradeSizeEth(fromToken, engineAmount, amountUSD) {
             return { error: 'Could not price ETH; refusing to trade without a size check.' };
         }
         if (amountUSD !== undefined && amountUSD !== null && amountUSD !== '') {
-            return { eth: Number(amountUSD) / Number(ethPrice) };
+            return { eth: Number(amountUSD) / Number(ethPrice), ethPriceUsd: Number(ethPrice) };
         }
         let tokenPrice = null;
         try { tokenPrice = await onchainEngine.getTokenPriceUSD(fromToken); } catch (e) { tokenPrice = null; }
         if (!tokenPrice || !Number.isFinite(Number(tokenPrice)) || Number(tokenPrice) <= 0) {
             return { error: `Could not price ${fromToken} in ETH terms; refusing to trade without a size check.` };
         }
-        return { eth: Number(engineAmount) * Number(tokenPrice) / Number(ethPrice) };
+        return { eth: Number(engineAmount) * Number(tokenPrice) / Number(ethPrice), ethPriceUsd: Number(ethPrice) };
     }
     if (amountUSD !== undefined && amountUSD !== null && amountUSD !== '') {
         let ethPrice = null;
@@ -1644,9 +2107,9 @@ async function tradeSizeEth(fromToken, engineAmount, amountUSD) {
         if (!ethPrice || !Number.isFinite(Number(ethPrice)) || Number(ethPrice) <= 0) {
             return { error: 'Could not price ETH; refusing to trade without a size check.' };
         }
-        return { eth: Number(amountUSD) / Number(ethPrice) };
+        return { eth: Number(amountUSD) / Number(ethPrice), ethPriceUsd: Number(ethPrice) };
     }
-    return { eth: Number(engineAmount) };
+    return { eth: Number(engineAmount), ethPriceUsd: null };
 }
 
 app.get('/api/safety-controls', (req, res) => {
@@ -1661,6 +2124,14 @@ app.get('/api/safety-controls', (req, res) => {
 
 app.post('/api/safety-controls/update', (req, res) => {
     try {
+        // Phase 8: this mutates server-side safety state (daily loss limit,
+        // cooling-off), so it is admin-only — same ADMIN_TOKEN check as the
+        // kill-switch (isKillSwitchAdmin), no new auth system. No frontend
+        // caller exists, so nothing breaks by gating it.
+        const auth = isKillSwitchAdmin(req);
+        if (!auth.ok) {
+            return res.status(auth.status).json({ success: false, error: auth.error });
+        }
         const { action, newLimit, durationHours } = req.body || {};
         if (action === 'requestLimitIncrease') {
             const num = Number(newLimit);
@@ -1698,26 +2169,142 @@ app.post('/api/safety-controls/update', (req, res) => {
     }
 });
 
+// ===== PER-ADDRESS SAFETY CONTROLS (UI fixes, 2026-12-01) =====
+//
+// The Safety Controls panel in the client used to guard on a
+// `tradingEngine` global that was never loaded, so the panel did nothing.
+// These endpoints are the panel's real backend: per-address safety state
+// (daily loss limit, pending increase, cooling-off) persisted in
+// trade_arena.json via db.saveSafetyState/getSafetyState, using the
+// SafetyControlsService semantics (the same as SafetyControlsEngine in
+// trading-engine.js). Session-authenticated + owner-bound (requireSession
+// + requireSessionAddress), so a user can only change their own controls.
+// This does NOT touch the admin-only global /api/safety-controls/update
+// above, the kill-switch admin flow, or any risk cap.
+function loadUserSafetyState(address) {
+    const svc = require('./services/SafetyControlsService.js');
+    const rec = db.getSafetyState(address);
+    return { svc, state: svc.normaliseState(rec && rec.safety ? rec.safety : null) };
+}
+
+app.get('/api/user/safety/:address', requireSession, requireSessionAddress, (req, res) => {
+    const { svc, state } = loadUserSafetyState(req.params.address);
+    res.json({ success: true, safety: svc.toPublicState(state) });
+});
+
+app.post('/api/user/safety/:address', requireSession, requireSessionAddress, (req, res) => {
+    try {
+        const { svc, state } = loadUserSafetyState(req.params.address);
+        const { action, newLimit, durationHours } = req.body || {};
+        let result;
+        if (action === 'requestLimitIncrease') {
+            result = svc.requestLimitIncrease(state, newLimit);
+            if (!result.success) return res.status(400).json({ success: false, error: result.error });
+        } else if (action === 'triggerTakeABreak') {
+            result = svc.triggerTakeABreak(state, durationHours);
+        } else if (action === 'overrideCoolingOff') {
+            result = svc.overrideCoolingOff(state);
+            if (!result.success) return res.status(403).json({ success: false, error: result.error });
+        } else if (action === 'recordLossLimitHit') {
+            result = svc.recordDailyLossHit(state);
+        } else {
+            return res.status(400).json({ success: false, error: 'Unknown action' });
+        }
+        db.saveSafetyState(req.params.address, state);
+        res.json({ success: true, ...result, safety: svc.toPublicState(state) });
+    } catch (err) {
+        res.status(500).json({ success: false, error: 'Internal server error' });
+    }
+});
+
 app.post('/api/admin/kill-switch', handleKillSwitchAdmin);
 app.get('/api/admin/kill-switch/status', handleKillSwitchStatus);
 
-app.post('/api/claude', async (req, res) => {
+// ===== PHASE 7 — RISK ADMIN ENDPOINTS =====
+//
+// GET status is public (read-only, no secret — same as the kill-switch
+// status endpoint the UI polls). Resume / drawdown-clear change risk state,
+// so they require the same ADMIN_TOKEN flow as the kill-switch admin
+// endpoint and fail closed when it is unset.
+app.get('/api/admin/risk/status', (req, res) => {
+    res.json({ success: true, risk: riskService.getStatus() });
+});
+
+app.post('/api/admin/risk/bot/:botId/resume', (req, res) => {
+    const auth = isKillSwitchAdmin(req);
+    if (!auth.ok) return res.status(auth.status).json({ success: false, error: auth.error });
+    const out = riskService.resumeBot(req.params.botId);
+    if (!out.resumed) return res.status(404).json({ success: false, error: out.reason });
+    res.json({ success: true, ...out });
+});
+
+app.post('/api/admin/risk/drawdown-clear', (req, res) => {
+    const auth = isKillSwitchAdmin(req);
+    if (!auth.ok) return res.status(auth.status).json({ success: false, error: auth.error });
+    res.json({ success: true, ...riskService.clearDrawdownReview() });
+});
+
+// Per-IP backstop on the shared Groq key: a decision round uses 5 LLM
+// calls (4 agents + synthesis), so 60 per 15 minutes still leaves room
+// for a dozen rounds while stopping one client flooding the key.
+const llmProxyLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000, // 15 minutes
+    max: 60,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { success: false, error: 'Too many AI requests, please try again later.' }
+});
+
+/**
+ * POST /api/claude — LLM proxy for the arena agents (P1 Groq build).
+ *
+ * The browser agents used to call Anthropic directly with a client-side
+ * key. They now POST the same Anthropic-shaped body here, and the server
+ * forwards it to Groq's OpenAI-compatible chat completions endpoint
+ * (model openai/gpt-oss-120b, key from GROQ_API_KEY) and translates the
+ * reply back to the Anthropic shape the client parses
+ * (`data.content[0].text`). See groq-proxy.js for the translation.
+ *
+ * Auth (P1): a valid session is required (requireSession) so a stranger
+ * cannot burn the server's key, and the key is fail-closed — when
+ * GROQ_API_KEY is unset the endpoint refuses everything with 503
+ * instead of forwarding a call that cannot work.
+ */
+app.post('/api/claude', requireSession, llmProxyLimiter, async (req, res) => {
     try {
-        const apiKey = process.env.ANTHROPIC_API_KEY || '';
-        const response = await fetch('https://api.anthropic.com/v1/messages', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'x-api-key': apiKey,
-                'anthropic-version': '2023-06-01'
-            },
-            body: JSON.stringify(req.body)
-        });
-        const data = await response.json();
-        res.status(response.status).json(data);
+        const apiKey = process.env.GROQ_API_KEY || '';
+        if (!apiKey.trim()) {
+            return res.status(503).json({ success: false, error: 'GROQ_API_KEY_NOT_CONFIGURED' });
+        }
+        const translated = translateAnthropicToGroq(req.body || {});
+        if (!translated.ok) {
+            return res.status(400).json({ success: false, error: translated.error });
+        }
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 30000);
+        let response;
+        try {
+            response = await fetch(GROQ_CHAT_URL, {
+                method: 'POST',
+                signal: controller.signal,
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Authorization': `Bearer ${apiKey.trim()}`
+                },
+                body: JSON.stringify(translated.body)
+            });
+        } finally {
+            clearTimeout(timeoutId);
+        }
+        const data = await response.json().catch(() => null);
+        const out = translateGroqToAnthropic(data, response.status);
+        res.status(out.status).json(out.body);
     } catch (error) {
-        console.error('Claude API proxy error:', error);
-        res.status(500).json({ error: 'Internal server error proxying Claude request' });
+        if (error && error.name === 'AbortError') {
+            return res.status(502).json({ error: { message: 'Groq request timed out' } });
+        }
+        console.error('Groq API proxy error:', error);
+        res.status(500).json({ error: { message: 'Internal server error proxying Groq request' } });
     }
 });
 
@@ -1725,10 +2312,17 @@ app.post('/api/claude', async (req, res) => {
  * GET /api/deployments - Recent deposit-triggered deployment events
  */
 app.get('/api/deployments', (req, res) => {
+    // Optional filter so the deposit client can poll for its own confirmed
+    // deposit by the externalTransactionId the widget was opened with.
+    const filterId = req.query && typeof req.query.externalTransactionId === 'string'
+        ? req.query.externalTransactionId : null;
+    const deployments = filterId
+        ? deploymentEvents.filter((e) => e && e.deposit && e.deposit.externalTransactionId === filterId)
+        : deploymentEvents;
     res.json({
         success: true,
-        deployments: deploymentEvents,
-        count: deploymentEvents.length
+        deployments,
+        count: deployments.length
     });
 });
 
@@ -1749,6 +2343,11 @@ function handleMoonPayDepositWebhook(req, res) {
         const currency = String(payload.currency || payload.cryptoCurrency || 'USDC').toUpperCase();
         const destination = payload.walletAddress || payload.address || payload.destinationAddress || '';
         const reference = payload.transactionId || payload.id || payload.reference || null;
+        // The merchant-side id the widget was opened with. The client polls
+        // GET /api/deployments?externalTransactionId=... for its own deposit,
+        // so it must be stored on the event (the webhook's own `id` is
+        // MoonPay's transaction id, not ours).
+        const externalTransactionId = payload.externalTransactionId || payload.external_transaction_id || null;
 
         const isConfirmed = ['completed', 'complete', 'confirmed', 'succeeded', 'success'].includes(status);
 
@@ -1763,6 +2362,7 @@ function handleMoonPayDepositWebhook(req, res) {
 
         const deployment = queueBotDeployment({
             reference,
+            externalTransactionId,
             currency,
             amount,
             destination,
@@ -1798,23 +2398,31 @@ app.post('/api/analyze/arbitrage', async (req, res) => {
 
         const opportunities = [];
         const coinMap = { 'WETH': 'ethereum', 'ETH': 'ethereum', 'USDC': 'usd-coin', 'ARB': 'arbitrum', 'OP': 'optimism', 'BTC': 'bitcoin', 'SOL': 'solana', 'ADA': 'cardano', 'XRP': 'ripple' };
-        const decimalsMap = { 'WETH': 18, 'ETH': 18, 'USDC': 6, 'ARB': 18, 'OP': 18, 'BTC': 8, 'SOL': 9, 'ADA': 6, 'XRP': 6 };
 
-        const coinIds = [...new Set(tokens.map(t => coinMap[t]).filter(Boolean))].join(',');
-        let priceMap = {};
-
-        if (coinIds) {
-            try {
-                const cgResp = await axios.get(
-                    `https://api.coingecko.com/api/v3/simple/price?ids=${coinIds}&vs_currencies=usd&include_24hr_change=true`,
-                    { timeout: 8000 }
-                );
-                priceMap = Object.fromEntries(
-                    Object.entries(cgResp.data).map(([id, data]) => [id, data.usd])
-                );
-            } catch (e) {
-                console.warn('[Arbitrage] CoinGecko fetch failed, using cached/mock prices');
-            }
+        // Phase 2: prices come from the data-feed service (the shared
+        // CoinGecko cache), with real freshness attached. If any requested
+        // token cannot be priced, the endpoint says so with 503 and returns
+        // NO opportunities. The old code fell back to hardcoded mock prices
+        // (WETH 2500, BTC 67000, SOL 170, ...) and reported fake
+        // "opportunities" computed from them with source 'fallback'. A down
+        // feed is an unavailable endpoint, not a reason to invent prices.
+        const priceMap = {};
+        const unavailable = [];
+        for (const tok of tokens) {
+            const coinId = coinMap[tok];
+            if (!coinId) { unavailable.push(tok); continue; }
+            const r = await dataFeedService.getSpotPrice(tok);
+            if (r.price === null || r.price === undefined) unavailable.push(tok);
+            else priceMap[coinId] = r.price;
+        }
+        if (unavailable.length > 0) {
+            return res.status(503).json({
+                success: false,
+                error: 'PRICE_FEED_UNAVAILABLE',
+                message: `Cannot price ${unavailable.join(', ')} — the price feed is unavailable. No opportunities computed.`,
+                unavailable,
+                opportunities: [],
+            });
         }
 
         for (let i = 0; i < tokens.length; i++) {
@@ -1850,39 +2458,10 @@ app.post('/api/analyze/arbitrage', async (req, res) => {
             }
         }
 
-        if (opportunities.length === 0 && tokens.length >= 2) {
-            const basePrice = { 'WETH': 2500, 'ETH': 2500, 'USDC': 1, 'ARB': 0.8, 'OP': 1.5, 'BTC': 67000, 'SOL': 170, 'ADA': 0.45, 'XRP': 0.55 };
-            for (let i = 0; i < tokens.length; i++) {
-                for (let j = i + 1; j < tokens.length; j++) {
-                    const priceA = basePrice[tokens[i]] || 100;
-                    const priceB = basePrice[tokens[j]] || 100;
-                    if (priceA <= 0 || priceB <= 0) continue;
-                    const spread = ((Math.max(priceA, priceB) - Math.min(priceA, priceB)) / Math.min(priceA, priceB)) * 100;
-                    const profit = spread - 0.5;
-                    if (profit > 0.05) {
-                        opportunities.push({
-                            tokenA: tokens[i],
-                            tokenB: tokens[j],
-                            priceA,
-                            priceB,
-                            spread: +spread.toFixed(3),
-                            profit: +profit.toFixed(3),
-                            buyExchange: priceA < priceB ? 'DEX_A' : 'DEX_B',
-                            sellExchange: priceA < priceB ? 'DEX_B' : 'DEX_A',
-                            volume: Math.abs(priceA * priceB) * (amount || 1000),
-                            riskScore: Math.max(0, Math.min(100, Math.round(100 - spread * 50))),
-                            timestamp: Date.now(),
-                            source: 'fallback'
-                        });
-                    }
-                }
-            }
-        }
-
         res.json({
             success: true,
             opportunities: opportunities.sort((a, b) => parseFloat(b.profit) - parseFloat(a.profit)),
-            source: opportunities[0]?.source || 'coingecko',
+            source: 'coingecko',
             prices: priceMap
         });
     } catch (error) {
@@ -1937,7 +2516,7 @@ app.post('/api/analyze/volatility', async (req, res) => {
 /**
  * POST /api/flash-loan/simulate - Simulate flash loan opportunity
  */
-app.post('/api/flash-loan/simulate', async (req, res) => {
+app.post('/api/flash-loan/simulate', requireSession, async function handleFlashLoanSimulate(req, res) {
     try {
         const { loanAmount, tokens } = req.body || {};
         const numLoanAmount = Number(loanAmount);
@@ -1952,18 +2531,31 @@ app.post('/api/flash-loan/simulate', async (req, res) => {
             type: 'MEV_SANDWICH',
             loanAmount: numLoanAmount,
             flashFee: (numLoanAmount * 0.0009), // 0.09% Aave fee
-            estimatedProfit: (numLoanAmount * (0.001 + Math.random() * 0.003)), // 0.1% - 0.4% ROI
+            // Phase 8: this endpoint is NOT a credible simulation — there is
+            // no live quoting engine behind it, and the old
+            // "estimatedProfit" was Math.random()-based. It is now null, and
+            // the response says so explicitly (mock: true, simulated:
+            // false). The risk gate already refuses this source
+            // (ARB_SIMULATION_UNTRUSTED), so nothing downstream can mistake
+            // it for a real simulation. A session is also required now.
+            estimatedProfit: null,
             strategy: 'Liquidation + Sandwich + Slippage Extraction',
             risk: 'MEDIUM',
             gasEstimate: 500000,
             timestamp: Date.now()
         };
 
-        const roi = (opportunity.estimatedProfit - opportunity.flashFee) / numLoanAmount * 100;
-        opportunity.roi = roi.toFixed(2);
-        opportunity.isProfit = roi > 0;
+        const roi = null;
+        opportunity.roi = roi;
+        opportunity.isProfit = false;
 
-        res.json({ success: true, opportunity });
+        res.json({
+            success: true,
+            mock: true,
+            simulated: false,
+            message: 'Mock placeholder only — no live quoting engine is connected, so no profit is estimated. Do not use this for trading decisions.',
+            opportunity
+        });
     } catch (error) {
         res.status(500).json({ success: false, error: 'Internal server error' });
     }
@@ -1991,39 +2583,11 @@ app.get('/api/wallet/status', (req, res) => {
 });
 
 // ===== WALLET BALANCE =====
-app.get('/api/wallet/balance', async (req, res) => {
-    try {
-        const { address, chainId } = req.query;
-        
-        if (!address) {
-            return res.status(400).json({
-                success: false,
-                error: 'Bad Request',
-                message: 'Wallet address is required'
-            });
-        }
-        
-        const mockBalance = {
-            balance: '0.5 ETH',
-            usdValue: '$2,450',
-            tokens: [
-                { symbol: 'ETH', balance: '0.5', value: '$2,450' },
-                { symbol: 'USDC', balance: '1250', value: '$1,250' },
-                { symbol: 'WETH', balance: '0.2', value: '$980' }
-            ],
-            timestamp: new Date().toISOString()
-        };
-        
-        res.json({
-            success: true,
-            message: 'Wallet balance retrieved successfully',
-            balance: mockBalance,
-            chainId: chainId || '0x64'
-        });
-    } catch (error) {
-        errorHandler(error, req, res, next);
-    }
-});
+// REMOVED (ELO build, 2026-11-20): GET /api/wallet/balance returned a
+// hardcoded mock balance (0.5 ETH / $2,450) for ANY address while answering
+// success:true. No frontend code called it (verified by repo-wide search),
+// so it was deleted rather than implemented. Real wallet balances come from
+// the MetaMask/WalletCore client or an on-chain RPC lookup, not this route.
 
 // ===== SWAP TOKENS =====
 // Executes through the real on-chain engine (Uniswap V3 on Base Mainnet).
@@ -2493,6 +3057,24 @@ async function handleSwapRequest(req, res, next) {
                 coolingUntil: serverSafetyState.coolingUntil
             });
         }
+        // Per-address cooling-off (take-a-break / self-exclusion set from
+        // the Safety Controls panel) also blocks swaps for that trader.
+        // verifyTradeAuth has already validated traderAddress, so a
+        // missing address here simply means "no per-address state".
+        const traderAddr = String(
+            (req.traderAddress || (req.body && req.body.traderAddress)) || ''
+        ).toLowerCase();
+        if (traderAddr) {
+            const safetyRec = db.getSafetyState(traderAddr);
+            const userSafety = safetyRec && safetyRec.safety;
+            if (userSafety && userSafety.coolingUntil && Date.now() < userSafety.coolingUntil) {
+                return res.status(503).json({
+                    success: false,
+                    error: userSafety.coolingReason || 'COOLING_OFF_ACTIVE',
+                    coolingUntil: userSafety.coolingUntil
+                });
+            }
+        }
 
         const { fromToken, toToken, amount, amountUSD, slippage, botId } = req.body || {};
 
@@ -2571,6 +3153,32 @@ async function handleSwapRequest(req, res, next) {
         }
         if (killSwitchSpend24h() + sizeEth > MAX_24H_ETH) {
             return res.status(400).json({ success: false, error: 'Trade exceeds maximum 24h aggregate spend of 0.5 ETH' });
+        }
+
+        // Phase 7 independent risk gate: AFTER the T-002 caps, BEFORE any
+        // execution. The gate can veto even when the caps say go — a vetoed
+        // trade never reaches the engine. sizeUsd is known for amountUSD
+        // trades, or when this request already resolved an ETH price;
+        // otherwise the USD size checks skip (recorded as skipped) and the
+        // ETH caps above still bind. The data was priced in this request,
+        // so it is fresh by construction.
+        const riskDecision = riskService.evaluateTrade({
+            botId: botId || null,
+            sizeUsd: hasUsd ? Number(amountUSD)
+                : (sized.ethPriceUsd ? sizeEth * sized.ethPriceUsd : null),
+            sizeEth,
+            ethPriceUsd: sized.ethPriceUsd || null,
+            spend24hEth: killSwitchSpend24h(),
+            dataTimestamp: Date.now(),
+            dataValid: true
+        });
+        if (!riskDecision.approved) {
+            return res.status(403).json({
+                success: false,
+                error: 'RISK_VETO',
+                vetoReasons: riskDecision.reasons,
+                checks: riskDecision.checks
+            });
         }
 
         const result = await onchainEngine.executeTrade({
@@ -2664,8 +3272,17 @@ async function handleSwapRequest(req, res, next) {
                     console.error('[API swap] P&L computation failed, logging fill with pnl 0:', acctErr.message);
                 }
 
-                db.addTradeLog({
+                // One record per trade: when the browser minted a position id
+                // (spinBot passes it through the swap request), upsert under
+                // it so this fill merges with the paper row the browser
+                // already upserted — addTradeLog with a fresh id wrote a
+                // second row for the same fill.
+                const positionId = (req.body && typeof req.body.positionId === 'string' && req.body.positionId.trim())
+                    ? req.body.positionId.trim() : null;
+                const logCall = positionId ? db.upsertTradeLog.bind(db) : db.addTradeLog.bind(db);
+                logCall({
                     address: traderAddress,
+                    ...(positionId ? { positionId } : {}),
                     agentId: botId || 'manual',
                     botName: botId || 'Onchain Trader',
                     action: 'SWAP',
@@ -2701,6 +3318,16 @@ async function handleSwapRequest(req, res, next) {
                     }
                 });
                 logged = true;
+
+                // Phase 7: feed the realised P&L back into the risk service
+                // so the daily-loss limit, drawdown tracking and per-bot halt
+                // see live fills. Best-effort: a failure here must never fail
+                // an already-executed trade.
+                try {
+                    riskService.recordTradeResult({ botId: botId || 'manual', pnlUsd: pnl });
+                } catch (riskErr) {
+                    console.error('[API swap] Risk ledger update failed:', riskErr.message);
+                }
             } catch (logErr) {
                 logError = logErr.message;
                 console.error('[API swap] Trade executed but trade-log write failed:', logErr.message);
@@ -2781,8 +3408,7 @@ app.post('/api/wallet/tokens', async (req, res) => {
         // Previously these routes returned a bot object without saving it, so
         // the worker always reported "No ACTIVE bots found" and never traded.
         try {
-            const { loadUsers, saveUsers } = require('./user_persistence');
-            const users = loadUsers() || {};
+            const users = db.getAllBots();
             const owner = (typeof userAddress === 'string' && userAddress) || 'default';
             users[owner] = users[owner] || { id: owner, bots: [], trades: [] };
             users[owner].bots = users[owner].bots || [];
@@ -2792,7 +3418,7 @@ app.post('/api/wallet/tokens', async (req, res) => {
                 status: 'ACTIVE', initialCapital: bot.initialCapital,
                 config: bot.config, lastTradeTime: 0,
             });
-            saveUsers(users);
+            db.saveAllBots();
         } catch (persistErr) {
             console.warn('[bot] could not persist bot for worker:', persistErr.message);
         }
@@ -2804,7 +3430,7 @@ app.post('/api/wallet/tokens', async (req, res) => {
 });
 
 // ===== ALIAS: /api/bot/create =====
-app.post('/api/bot/create', async (req, res) => {
+app.post('/api/bot/create', requireSession, requireSessionOwnerAddress, async function handleBotCreate(req, res) {
     try {
         const { name, strategy, riskLevel, initialCapital, userAddress } = req.body || {};
 
@@ -2835,8 +3461,7 @@ app.post('/api/bot/create', async (req, res) => {
 
         // Same persistence as /api/wallet/tokens above: the worker only sees bots in users.json.
         try {
-            const { loadUsers, saveUsers } = require('./user_persistence');
-            const users = loadUsers() || {};
+            const users = db.getAllBots();
             const owner = (typeof userAddress === 'string' && userAddress) || 'default';
             users[owner] = users[owner] || { id: owner, bots: [], trades: [] };
             users[owner].bots = users[owner].bots || [];
@@ -2846,7 +3471,7 @@ app.post('/api/bot/create', async (req, res) => {
                 status: 'ACTIVE', initialCapital: bot.initialCapital,
                 config: bot.config, lastTradeTime: 0,
             });
-            saveUsers(users);
+            db.saveAllBots();
         } catch (persistErr) {
             console.warn('[bot] could not persist bot for worker:', persistErr.message);
         }
@@ -2865,8 +3490,7 @@ app.post('/api/bot/create', async (req, res) => {
 // its bots server-side and let the UI show the worker's live state.
 app.get('/api/bot/autonomous-status', (req, res) => {
     try {
-        const { loadUsers } = require('./user_persistence');
-        const users = loadUsers() || {};
+        const users = db.getAllBots();
         let activeBots = 0;
         for (const u of Object.values(users)) {
             for (const b of (u?.bots || [])) if (b?.status === 'ACTIVE') activeBots++;
@@ -2874,28 +3498,37 @@ app.get('/api/bot/autonomous-status', (req, res) => {
         res.json({
             success: true,
             enabled: String(process.env.AUTONOMOUS_WORKER_ENABLED || '').toLowerCase() === 'true',
-            mode: process.env.DRY_RUN === 'true' ? 'DRY_RUN' : 'LIVE',
+            mode: isDryRunMode() ? 'DRY_RUN' : 'LIVE',
             paused: process.env.TRADING_PAUSED === 'true',
             activeBots,
-            limits: {
-                maxTradeUsd: Number(process.env.MAX_TRADE_USD || 0.5),
-                maxDailyLossUsd: Number(process.env.MAX_DAILY_LOSS_USD || 2),
-                maxOpenPositions: Number(process.env.MAX_OPEN_POSITIONS || 5),
-            },
+            // Phase 8: limits come from the Phase 7 risk service (one limit
+            // model), not from a second set of env defaults that drifted
+            // from it (the old code showed maxTradeUsd 0.5 / maxDailyLossUsd
+            // 2 while the risk service enforced 500 / 100). Legacy key
+            // names are kept alongside the risk service's own names so
+            // existing consumers keep working.
+            limits: (() => {
+                const rl = riskService.getLimits();
+                return {
+                    ...rl,
+                    maxTradeUsd: rl.maxTradeUsd,
+                    maxDailyLossUsd: rl.dailyLossLimitUsd,
+                    maxOpenPositions: rl.maxOpenPositions,
+                };
+            })(),
         });
     } catch (e) {
         res.status(500).json({ success: false, error: e.message });
     }
 });
 
-app.post('/api/bot/register', (req, res) => {
+app.post('/api/bot/register', requireSession, requireSessionOwnerAddress, function handleBotRegister(req, res) {
     try {
         const { address, bots } = req.body || {};
         if (!address || !Array.isArray(bots)) {
             return res.status(400).json({ success: false, error: 'address and bots[] required' });
         }
-        const { loadUsers, saveUsers } = require('./user_persistence');
-        const users = loadUsers() || {};
+        const users = db.getAllBots();
         users[address] = users[address] || { id: address, bots: [], trades: [] };
         const byId = new Map((users[address].bots || []).map(b => [String(b.id), b]));
         for (const b of bots) {
@@ -2913,10 +3546,208 @@ app.post('/api/bot/register', (req, res) => {
             });
         }
         users[address].bots = [...byId.values()];
-        saveUsers(users);
+        db.saveAllBots();
         res.json({ success: true, count: users[address].bots.length });
     } catch (e) {
         res.status(500).json({ success: false, error: e.message });
+    }
+});
+
+/**
+ * GET /api/market/feeds - Feed health for every market-data feed.
+ * Phase 2: each feed reports fresh / stale / unavailable, its age in ms,
+ * its source venue and its last error. A stale feed is reported as stale,
+ * never served as current.
+ */
+app.get('/api/market/feeds', (req, res) => {
+    res.json({
+        success: true,
+        at: new Date().toISOString(),
+        maxAgeMs: FEED_MAX_AGE_MS,
+        feeds: dataFeedService.getHealth(),
+    });
+});
+
+/**
+ * GET /api/market/snapshot/:symbol - All Phase 2 feeds for one symbol
+ * (spot, funding, open interest, orderbook, liquidations) with freshness.
+ * Feeds that cannot be sourced come back status 'unavailable' with a null
+ * value — the response never substitutes a guess. This is also what the
+ * client cost model reads its live funding rate from.
+ */
+app.get('/api/market/snapshot/:symbol', async (req, res) => {
+    try {
+        const symbol = String(req.params.symbol || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 10);
+        if (!symbol) return res.status(400).json({ success: false, error: 'symbol required' });
+        const snapshot = await dataFeedService.getSnapshot(symbol);
+        res.json({ success: true, snapshot });
+    } catch (e) {
+        res.status(500).json({ success: false, error: 'Internal server error' });
+    }
+});
+
+/**
+ * GET /api/market/regime/:symbol - Canonical regime for one symbol.
+ * Phase 3: BULL/BEAR/CHOP/HIGH_VOL from real candles (RSI/ATR/SMA) with
+ * the spot feed required fresh — a stale feed 503s with status 'stale'
+ * instead of classifying on old data. Also returns allowedMethods (the
+ * method gate, computed server-side from the one gate table) so the client
+ * applies the gate without duplicating the table.
+ */
+app.get('/api/market/regime/:symbol', async (req, res) => {
+    try {
+        const symbol = String(req.params.symbol || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 10);
+        if (!symbol) return res.status(400).json({ success: false, error: 'symbol required' });
+        const result = await regimeService.classifySymbol(symbol);
+        if (result.status !== 'fresh') {
+            return res.status(503).json({ success: false, error: 'REGIME_UNAVAILABLE', regime: result });
+        }
+        res.json({ success: true, regime: result });
+    } catch (e) {
+        res.status(503).json({ success: false, error: 'REGIME_UNAVAILABLE', detail: e.message });
+    }
+});
+
+/**
+ * GET /api/market/matrix/:symbol - Market Force Matrix for one symbol.
+ * Phase 3: the 28-detector registry evaluated over real candles + the
+ * Phase 2 snapshot. Detectors whose inputs are missing or stale do not
+ * emit. A stale spot feed or unsourceable candles 503s — the matrix is
+ * never built on data it cannot vouch for.
+ */
+app.get('/api/market/matrix/:symbol', async (req, res) => {
+    try {
+        const symbol = String(req.params.symbol || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 10);
+        if (!symbol) return res.status(400).json({ success: false, error: 'symbol required' });
+        const feedCheck = dataFeedService.requireFresh(['spot'], symbol);
+        if (!feedCheck.ok) {
+            return res.status(503).json({ success: false, error: 'MATRIX_UNAVAILABLE', detail: feedCheck.detail });
+        }
+        const fetched = await regimeService.getCandles(symbol);
+        const snapshot = await dataFeedService.getSnapshot(symbol);
+        const matrix = forceMatrix.evaluate({
+            symbol,
+            candles: { ...fetched.candles, degraded: fetched.degraded, source: fetched.source },
+            snapshot,
+        });
+        if (matrix.status !== 'fresh') {
+            return res.status(503).json({ success: false, error: 'MATRIX_UNAVAILABLE', matrix });
+        }
+        res.json({ success: true, matrix });
+    } catch (e) {
+        res.status(503).json({ success: false, error: 'MATRIX_UNAVAILABLE', detail: e.message });
+    }
+});
+
+// Parse an integer query/body param with a default and hard bounds (Phase 6:
+// horizon/paths must stay inside the service's validated ranges even when a
+// caller sends junk — the service throws on out-of-range values, this keeps
+// the endpoint from ever asking for them).
+function clampInt(value, fallback, min, max) {
+    const n = parseInt(value, 10);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.max(min, Math.min(max, n));
+}
+
+/**
+ * GET /api/market/montecarlo/:symbol - Monte Carlo simulation for one symbol.
+ * Phase 6: filtered historical simulation over real CoinGecko candles (30d
+ * of 4h bars) with the Phase 3 regime as the volatility-regime input. Query:
+ * horizon (steps, 1..252, default 30), paths (100..20000, default 10000),
+ * scenario (base|jump|crash|all, default base), seed (integer; default random
+ * per call). Returns distributions + confidence intervals + expected
+ * shortfall + volatility cones — NEVER a prediction or an expected profit.
+ * A stale spot feed or unsourceable candles 503s with MONTECARLO_UNAVAILABLE;
+ * the endpoint never simulates on data it cannot vouch for.
+ * Optional `bankroll` query param (USD) adds the SESSION view: the same
+ * terminal distribution expressed as whole-session P&L for that bankroll,
+ * so the user's stop decision is an informed one. Without it the session
+ * view is reported per $1 staked.
+ */
+app.get('/api/market/montecarlo/:symbol', async (req, res) => {
+    try {
+        const symbol = String(req.params.symbol || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 10);
+        if (!symbol) return res.status(400).json({ success: false, error: 'symbol required' });
+        const horizonSteps = clampInt(req.query.horizon, 30, 1, 252);
+        const paths = clampInt(req.query.paths, 10000, 100, 20000);
+        const scenario = ['base', 'jump', 'crash', 'all'].includes(String(req.query.scenario)) ? String(req.query.scenario) : 'base';
+        const seed = req.query.seed !== undefined ? (parseInt(req.query.seed, 10) || 0) : undefined;
+        const sessionBankrollUsd = req.query.bankroll !== undefined ? clampInt(req.query.bankroll, 0, 1, 1000000) : undefined;
+        const feedCheck = dataFeedService.requireFresh(['spot'], symbol);
+        if (!feedCheck.ok) {
+            return res.status(503).json({ success: false, error: 'MONTECARLO_UNAVAILABLE', detail: feedCheck.detail });
+        }
+        const fetched = await regimeService.getCandles(symbol);
+        const simulation = monteCarloService.simulateFromCandles({
+            symbol,
+            candles: { ...fetched.candles, degraded: fetched.degraded, source: fetched.source },
+            horizonSteps, paths, scenario, seed, sessionBankrollUsd,
+        });
+        res.json({ success: true, simulation });
+    } catch (e) {
+        res.status(503).json({ success: false, error: 'MONTECARLO_UNAVAILABLE', detail: e.message });
+    }
+});
+
+/**
+ * POST /api/market/montecarlo/portfolio - Monte Carlo simulation for a
+ * portfolio. Body: { symbols: [2..5 symbols], weights: { SYM: w } or [w...]
+ * summing to 1, horizon, paths, scenario, seed, sessionBankrollUsd }. The joint bootstrap
+ * resamples the SAME time indices across assets, so the simulated
+ * co-movement is the empirical co-movement (the returned correlation matrix
+ * is evidence, not an imposed input). 400 on bad input, 503 when any
+ * symbol's candles cannot be sourced or its spot feed is stale.
+ */
+app.post('/api/market/montecarlo/portfolio', async (req, res) => {
+    try {
+        const body = req.body || {};
+        const symbols = (Array.isArray(body.symbols) ? body.symbols : [])
+            .map((s) => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 10))
+            .filter(Boolean);
+        if (symbols.length < 2 || symbols.length > 5) {
+            return res.status(400).json({ success: false, error: 'symbols must be an array of 2-5 symbols' });
+        }
+        const weights = {};
+        if (Array.isArray(body.weights)) {
+            if (body.weights.length !== symbols.length) {
+                return res.status(400).json({ success: false, error: 'weights array must align with symbols' });
+            }
+            symbols.forEach((s, i) => { weights[s] = Number(body.weights[i]); });
+        } else if (body.weights && typeof body.weights === 'object') {
+            symbols.forEach((s) => { weights[s] = Number(body.weights[s]); });
+        } else {
+            return res.status(400).json({ success: false, error: 'weights (array or object keyed by symbol) are required' });
+        }
+        // Weight values are a client error, not a data error: validate the
+        // sum here so a bad portfolio gets a 400, not a 503 from the service.
+        const wSum = symbols.reduce((s, sym) => s + weights[sym], 0);
+        if (!symbols.every((sym) => Number.isFinite(weights[sym]) && weights[sym] >= 0) || Math.abs(wSum - 1) > 0.01) {
+            return res.status(400).json({ success: false, error: 'weights must be non-negative numbers summing to 1' });
+        }
+        const horizonSteps = clampInt(body.horizon, 30, 1, 252);
+        const paths = clampInt(body.paths, 10000, 100, 20000);
+        const scenario = ['base', 'jump', 'crash', 'all'].includes(String(body.scenario)) ? String(body.scenario) : 'base';
+        const seed = body.seed !== undefined ? (parseInt(body.seed, 10) || 0) : undefined;
+        const sessionBankrollUsd = body.sessionBankrollUsd !== undefined ? clampInt(body.sessionBankrollUsd, 0, 1, 1000000) : undefined;
+        const series = {};
+        let degraded = false;
+        let source = null;
+        for (const sym of symbols) {
+            const feedCheck = dataFeedService.requireFresh(['spot'], sym);
+            if (!feedCheck.ok) {
+                return res.status(503).json({ success: false, error: 'MONTECARLO_UNAVAILABLE', detail: feedCheck.detail });
+            }
+            const fetched = await regimeService.getCandles(sym);
+            series[sym] = mcLogReturns(fetched.candles.close);
+            degraded = degraded || !!fetched.degraded;
+            source = source || fetched.source;
+        }
+        const simulation = monteCarloService.simulatePortfolio({
+            series, weights, horizonSteps, paths, scenario, seed, degraded, source, sessionBankrollUsd,
+        });
+        res.json({ success: true, simulation });
+    } catch (e) {
+        res.status(503).json({ success: false, error: 'MONTECARLO_UNAVAILABLE', detail: e.message });
     }
 });
 
@@ -3066,75 +3897,12 @@ app.get('/api/wallet/networks', (req, res) => {
 });
 
 // ===== TRANSACTIONS =====
-app.get('/api/wallet/transactions', (req, res) => {
-    try {
-        const { address, limit = 10, offset = 0 } = req.query;
-        
-        if (!address) {
-            return res.status(400).json({
-                success: false,
-                error: 'Bad Request',
-                message: 'Wallet address is required'
-            });
-        }
-        
-        const mockTransactions = [
-            {
-                hash: '0x1234567890abcdef1234567890abcdef12345678',
-                from: address,
-                to: '0xabcdefabcdefabcdefabcdefabcdefabcdefabcd',
-                value: '0.1 ETH',
-                gasFee: '0.001 ETH',
-                timestamp: Math.floor(Date.now() / 1000) - 3600,
-                status: 'completed',
-                blockNumber: 17850000,
-                gasUsed: '21000'
-            },
-            {
-                hash: '0xabcdefabcdefabcdefabcdefabcdefabcdefabcd',
-                from: '0xabcdefabcdefabcdefabcdefabcdefabcdefabcd',
-                to: address,
-                value: '100 USDC',
-                gasFee: '0.01 ETH',
-                timestamp: Math.floor(Date.now() / 1000) - 7200,
-                status: 'completed',
-                blockNumber: 17849000,
-                gasUsed: '65000'
-            },
-            {
-                hash: '0x567890abcdef567890abcdef567890abcdef567890',
-                from: address,
-                to: '0xcccccccccccccccccccccccccccccccccccccccc',
-                value: '0.05 ETH',
-                gasFee: '0.005 ETH',
-                timestamp: Math.floor(Date.now() / 1000) - 10800,
-                status: 'completed',
-                blockNumber: 17848500,
-                gasUsed: '25000'
-            }
-        ];
-        
-        const paginatedTransactions = mockTransactions.slice(
-            parseInt(offset), 
-            parseInt(offset) + parseInt(limit)
-        );
-        
-        res.json({
-            success: true,
-            message: 'Transaction history retrieved successfully',
-            transactions: paginatedTransactions,
-            pagination: {
-                total: mockTransactions.length,
-                limit: parseInt(limit),
-                offset: parseInt(offset),
-                hasMore: parseInt(offset) + parseInt(limit) < mockTransactions.length
-            },
-            chainId: '0x64'
-        });
-    } catch (error) {
-        errorHandler(error, req, res, next);
-    }
-});
+// REMOVED (ELO build, 2026-11-20): GET /api/wallet/transactions returned
+// three hardcoded fake transactions (fake hashes, fixed block numbers) for
+// ANY address while answering success:true. No frontend code called it
+// (verified by repo-wide search), so it was deleted rather than implemented.
+// Real transaction history comes from the trade log (/api/user/tradelogs)
+// or an on-chain explorer/RPC lookup, not this route.
 
 // ===== BOT CONFIG GENERATION =====
 const configs = {
@@ -3221,8 +3989,27 @@ function generateId() {
 if (String(process.env.AUTONOMOUS_WORKER_ENABLED || '').toLowerCase() === 'true') {
     try {
         const worker = require('./services/AutonomousWorker');
+        // Phase 7: the worker uses the SAME risk service instance as the
+        // swap path, so daily P&L, halts and drawdown are one ledger, not
+        // two. Without the injection the worker builds its own instance
+        // from the same state file (see _getRiskService) — still gated,
+        // but the server and the worker would disagree until the next
+        // file refresh.
+        worker.setRiskService(riskService);
+        // Phase 2: the worker prices from the same feed service as the
+        // swap path, so its staleness flags measure the same data. Without
+        // the injection it builds its own service (same feeds, own
+        // CoinGecko provider) — still gated, but the two would disagree
+        // until the next refresh.
+        worker.setDataFeedService(dataFeedService);
+        // Phase 3: the worker classifies regimes from the same service as
+        // the endpoints, so the regime gate in the risk service and the
+        // regime the UI shows are the same regime. Without the injection
+        // it builds its own service (same candles, own cache) — still
+        // gated, but the two could disagree until the next refresh.
+        worker.setRegimeService(regimeService);
         worker.start();
-        console.log('🤖 Autonomous worker enabled (' + (process.env.DRY_RUN === 'true' ? 'DRY RUN' : 'LIVE') + ')');
+        console.log('🤖 Autonomous worker enabled (' + (isDryRunMode() ? 'DRY RUN' : 'LIVE') + ')');
         console.log('   limits: ' + JSON.stringify(worker.riskLimits));
     } catch (err) {
         // A worker that fails to start must not take the server down with it.
@@ -3245,17 +4032,18 @@ if (require.main === module) {
     console.log(`🔧 Available endpoints:`);
     console.log(`   GET    /health - Server health check`);
     console.log(`   GET    /api/wallet/status - MetaMask wallet status`);
-    console.log(`   GET    /api/wallet/balance - Get wallet balance`);
     console.log(`   POST   /api/wallet/swap - Swap tokens`);
     console.log(`   POST   /api/wallet/tokens - Add token to wallet`);
     console.log(`   GET    /api/wallet/networks - Get supported networks`);
-    console.log(`   GET    /api/wallet/transactions - Get transaction history`);
     console.log(`   POST   /api/user/signin - Sign in user`);
     console.log(`   GET    /api/user/session - Get user session`);
     console.log(`   POST   /api/user/tradelog - Record trade log`);
     console.log(`   GET    /api/user/tradelogs - Get trade logs`);
     console.log(`   GET    /api/user/state/:address - Get user learning state`);
     console.log(`   POST   /api/user/state/:address - Save user learning state`);
+    console.log(`   GET    /api/user/elo/:address - Get user ELO tournament state`);
+    console.log(`   POST   /api/user/elo/:address - Save user ELO tournament state`);
+    console.log(`   GET    /api/leaderboard - Shared ELO leaderboard`);
     console.log(`   POST   /api/analyze/arbitrage - Detect arbitrage`);
     console.log(`   POST   /api/analyze/volatility - Volatility prediction`);
     console.log(`   POST   /api/flash-loan/simulate - Flash loan simulation`);
@@ -3295,6 +4083,11 @@ app.killSwitch = {
     MAX_24H_ETH
 };
 app.safetyState = serverSafetyState;
+
+// Test/support access to the Phase 7 risk service: the shared instance, so
+// tests can trip limits / halt bots and verify the gate, then resetState()
+// to isolate themselves. Same pattern as app.killSwitch above.
+app.riskService = riskService;
 
 console.log('📋 Server configuration complete');
 console.log('🔐 Security middleware applied');

@@ -7,7 +7,11 @@ const { ethers } = require('ethers');
 const strategyLoader = require('../strategies/loader');
 const onchainEngine = require('./OnchainExecutionEngine');
 const positionManager = require('./PositionManager');
-const { loadUsers, saveUsers } = require('../user_persistence');
+const db = require('../data/database');
+
+// Phase 7: the independent risk service (services/RiskManagementService.js).
+// The worker never trades without it — see _getRiskService().
+const RiskManagementService = require('./RiskManagementService');
 
 class AutonomousWorker {
     constructor() {
@@ -28,9 +32,30 @@ class AutonomousWorker {
             maxOpenPositions: parseInt(process.env.MAX_OPEN_POSITIONS || '5')
         };
 
-        // Sliding-window daily spend tracking
-        this.dailySpendUsd = 0;
-        this.dailySpendResetTimestamp = Date.now() + 24 * 60 * 60 * 1000;
+        // Sliding-window daily spend tracking used to live here
+        // (dailySpendUsd + checkDailySpendReset). Phase 7 moved it into the
+        // risk service, which owns the one limit model — the worker reads it
+        // back via riskService.getDailySpendUsd() for the cycle log line.
+        this.riskService = null;
+
+        // Price-feed staleness (Phase 7, tightened in Phase 2):
+        // getMarketPrices() used to fall back to hardcoded prices when the
+        // CoinGecko fetch failed (WETH 3200, WBTC 65000, SOL 145, ...).
+        // Those fallbacks are gone — a failed feed now yields NO price for
+        // that token, the tick skips new trades, and the risk gate refuses
+        // on the real fetch time (see _priceAt) instead of Date.now().
+        // Exits are not gated — closing a position is risk-reducing.
+        this._priceFeedStale = false;
+        this._lastPriceAt = null;
+        this._priceFresh = {}; // token -> boolean, per-token freshness
+        this._priceAt = {};    // token -> fetchedAt ms, per-token data age
+        this.dataFeedService = null;
+
+        // Phase 3: the regime service. The server injects its shared
+        // instance at boot (setRegimeService) so the worker's regime gate
+        // and the endpoints/UI classify the same regime. A standalone
+        // worker builds its own (same candles, own cache).
+        this.regimeService = null;
 
         // 📈 Price History for Technical Analysis (RSI, SMA, etc.)
         this.priceHistory = {
@@ -41,12 +66,112 @@ class AutonomousWorker {
     }
 
     /**
+     * Phase 7: the risk service for this worker. The server injects its
+     * shared instance at boot (setRiskService) so the swap path and the
+     * worker share one ledger. A standalone worker (worker.js) builds its
+     * own from the same state file. _getRiskService() always returns a
+     * service, never null — trading without a gate is not an option, so a
+     * missing injection degrades to a standalone instance, never to no gate.
+     */
+    setRiskService(service) {
+        this.riskService = service || null;
+    }
+
+    _getRiskService() {
+        if (!this.riskService) {
+            console.warn('[AutonomousWorker] No shared risk service injected — using a standalone instance from the same state file.');
+            this.riskService = new RiskManagementService({
+                maxTradeUsd: this.riskLimits.maxTradeUsd,
+                maxPositionUsd: this.riskLimits.maxPositionUsd,
+                maxDailySpendUsd: this.riskLimits.maxDailyLossUsd,
+                maxOpenPositions: this.riskLimits.maxOpenPositions
+            });
+        }
+        return this.riskService;
+    }
+
+    /**
+     * Phase 2: the data-feed service for this worker. The server injects
+     * its shared instance at boot (setDataFeedService) so the worker and
+     * the swap path price from the same feeds. A standalone worker
+     * (worker.js) builds its own from the same public APIs. _getDataFeedService()
+     * always returns a service, never null — pricing without a feed is not
+     * an option, so a missing injection degrades to a standalone instance,
+     * never to hardcoded prices.
+     */
+    setDataFeedService(service) {
+        this.dataFeedService = service || null;
+    }
+
+    _getDataFeedService() {
+        if (!this.dataFeedService) {
+            console.warn('[AutonomousWorker] No shared data-feed service injected — using a standalone instance.');
+            const { DataFeedService } = require('./DataFeedService');
+            this.dataFeedService = new DataFeedService({ defaultSpotProvider: true });
+        }
+        return this.dataFeedService;
+    }
+
+    /**
+     * Phase 3: the regime service for this worker. The server injects its
+     * shared instance at boot (setRegimeService) so the worker, the
+     * endpoints and the UI classify the same regime. A standalone worker
+     * (worker.js) builds its own. _getRegimeService() always returns a
+     * service, never null.
+     */
+    setRegimeService(service) {
+        this.regimeService = service || null;
+    }
+
+    _getRegimeService() {
+        if (!this.regimeService) {
+            console.warn('[AutonomousWorker] No shared regime service injected — using a standalone instance.');
+            const { RegimeService } = require('./RegimeService');
+            this.regimeService = new RegimeService({ dataFeedService: this._getDataFeedService() });
+        }
+        return this.regimeService;
+    }
+
+    /**
+     * Phase 3: the regime for a token, from the shared RegimeService.
+     * Returns the regime string, or null when it cannot be classified —
+     * a null regime makes the risk gate record a skip, never a veto and
+     * never a pass. Best-effort: a regime failure never breaks the tick,
+     * and the spot staleness check still applies separately.
+     */
+    async getRegimeForToken(token) {
+        try {
+            const svc = this._getRegimeService();
+            const result = await svc.classifySymbol(token, { dataFeedService: this._getDataFeedService() });
+            return result && result.status === 'fresh' ? result.regime : null;
+        } catch (e) {
+            console.warn(`[AutonomousWorker] Regime classify failed for ${token}: ${e.message} — gate will skip.`);
+            return null;
+        }
+    }
+
+    /**
+     * Phase 7: is this bot allowed to be evaluated at all? Status must be
+     * ACTIVE and the risk service must not have halted it (per-bot 10%
+     * loss halt). Extracted so tests can assert it without running tick(),
+     * which does live price fetches.
+     */
+    isBotEligible(bot) {
+        if (!bot || bot.status !== 'ACTIVE') return { eligible: false, reason: 'NOT_ACTIVE' };
+        if (this._getRiskService().isBotHalted(bot.id)) return { eligible: false, reason: 'BOT_HALTED' };
+        return { eligible: true };
+    }
+
+    /**
      * Starts the autonomous worker.
      */
     async start() {
         if (this.isRunning) return;
         this.isRunning = true;
         console.log('[AutonomousWorker] 🚀 Persistent background worker started.');
+
+        // Ensure the risk gate exists before the first tick.
+        this._getRiskService();
 
         // Ensure all strategies are loaded
         await strategyLoader.loadAllStrategies();
@@ -68,22 +193,13 @@ class AutonomousWorker {
     }
 
     /**
-     * Resets the daily spend tracker if 24 hours have passed.
-     */
-    checkDailySpendReset() {
-        if (Date.now() >= this.dailySpendResetTimestamp) {
-            console.log('[AutonomousWorker] Resetting daily spend tracker.');
-            this.dailySpendUsd = 0;
-            this.dailySpendResetTimestamp = Date.now() + 24 * 60 * 60 * 1000;
-        }
-    }
-
-    /**
      * Unified tick cycle for the background bot execution.
      */
     async tick() {
         try {
-            this.checkDailySpendReset();
+            // Phase 7: the daily spend rollover now lives in the risk
+            // service (UTC-day based, checked on every call). The worker's
+            // old checkDailySpendReset is gone with the local tracker.
 
             // 1. Emergency Pause Guard
             if (process.env.TRADING_PAUSED === 'true') {
@@ -117,7 +233,7 @@ class AutonomousWorker {
             await this.monitorOpenPositions(prices);
 
             // 4. Bot Execution Cycles
-            const users = loadUsers();
+            const users = db.getAllBots();
             let activeBots = 0;
             let evaluating = 0;
             let inCooldown = 0;
@@ -127,7 +243,17 @@ class AutonomousWorker {
                 if (!user.bots || user.bots.length === 0) continue;
 
                 for (const bot of user.bots) {
-                    if (bot.status !== 'ACTIVE') continue;
+                    // Phase 7: the risk service is the authority on whether
+                    // a bot may trade. A halted bot is skipped here AND at
+                    // the execution gate in triggerTradeExecution, so a halt
+                    // cannot be bypassed by calling the gate's caller.
+                    const eligibility = this.isBotEligible(bot);
+                    if (!eligibility.eligible) {
+                        if (eligibility.reason === 'BOT_HALTED') {
+                            console.log(`[AutonomousWorker] Bot #${bot.id} skipped: halted by the risk service (10% loss halt).`);
+                        }
+                        continue;
+                    }
                     activeBots++;
 
                     // Ensure bot is scheduled to evaluate
@@ -165,7 +291,7 @@ class AutonomousWorker {
                 ' | activeBots ' + activeBots +
                 ' | evaluated ' + evaluating +
                 (inCooldown ? ' | cooldown ' + inCooldown : '') +
-                ' | spentToday $' + this.dailySpendUsd.toFixed(2) + '/$' + this.riskLimits.maxDailyLossUsd
+                ' | spentToday $' + this._getRiskService().getDailySpendUsd().toFixed(2) + '/$' + this.riskLimits.maxDailyLossUsd
             );
 
             // The most useful line in the worker: it separates "waiting for a
@@ -236,9 +362,46 @@ class AutonomousWorker {
 
         const tradeSizeUsd = Math.min(bot.initialCapital || 10, this.riskLimits.maxTradeUsd);
 
-        // Daily Spend Guard check
-        if (this.dailySpendUsd + tradeSizeUsd > this.riskLimits.maxDailyLossUsd) {
-            console.warn('[AutonomousWorker] Daily risk spending ceiling reached. Aborting swap.');
+        // Phase 7 independent risk gate: signal -> strategy approval ->
+        // RISK VETO CHECK -> execution. The gate can veto even when the
+        // strategy signal is strong, and it enforces the daily spend ceiling
+        // (previously an inline check here), the per-bot halt, the daily-loss
+        // and drawdown limits, and stale-data refusal. The stop-loss below
+        // is the same 5% stop the position is created with.
+        const risk = this._getRiskService();
+        // Phase 2: the gate is told the traded token's real data age and
+        // freshness, per token — a stale PEPE price must not veto a fresh
+        // WETH trade, and a stale WETH price must veto it. _priceAt holds
+        // the feed's fetch time (not Date.now()), so the gate's 5-minute
+        // STALE_DATA check measures real data age.
+        const priceFresh = this._priceFresh[tradeToken] === true;
+        const priceAt = this._priceAt[tradeToken] || this._lastPriceAt || null;
+        // Phase 3: the regime gate — the strategy may only trade in a
+        // regime it is allowed in (rsi-strategy in CHOP only; trend
+        // strategies in BULL/BEAR only). A null regime records a skip in
+        // the gate, never a veto and never a pass.
+        const regime = await this.getRegimeForToken(tradeToken);
+        const decision = risk.evaluateTrade({
+            botId: bot.id,
+            sizeUsd: tradeSizeUsd,
+            token: tradeToken,
+            regime,
+            strategyId: bot.strategyId || 'rsi-strategy',
+            entryPrice: prices[tradeToken],
+            stopLossPrice: prices[tradeToken] * 0.95,
+            requireStopLoss: true,
+            leverage: 1,
+            positions: openPositions.map(p => ({
+                token: p.token,
+                valueUsd: Number(p.quantity) * Number(prices[p.token] ?? p.entryPrice ?? 0)
+            })),
+            dataValid: priceFresh,
+            dataTimestamp: priceAt || Date.now(),
+            feedHealth: { spot: { fresh: priceFresh, ageMs: priceAt === null ? null : Date.now() - priceAt } },
+            requiredFeeds: ['spot'],
+        });
+        if (!decision.approved) {
+            console.warn(`[AutonomousWorker] Risk veto for Bot #${bot.id}: ${decision.reasons.join(', ')}`);
             return;
         }
 
@@ -279,7 +442,10 @@ class AutonomousWorker {
             const execResult = await onchainEngine.executeTrade(tradeRequest);
 
             if (execResult.success) {
-                this.dailySpendUsd += tradeSizeUsd;
+                // Phase 7: record the spend against the daily ceiling. The
+                // daily P&L at open is $0 — realised P&L is recorded when
+                // the position closes in monitorOpenPositions.
+                risk.recordSpend({ usd: tradeSizeUsd });
                 bot.lastTradeTime = Date.now();
 
                 // Build and save position representation
@@ -297,7 +463,7 @@ class AutonomousWorker {
                 });
 
                 // Update users record
-                const users = loadUsers();
+                const users = db.getAllBots();
                 if (users[user.id]) {
                     users[user.id].trades.push({
                         id: execResult.txHash || 'mock-tx-' + Date.now(),
@@ -308,7 +474,7 @@ class AutonomousWorker {
                         amount: tradeSizeUsd,
                         timestamp: Date.now()
                     });
-                    saveUsers(users);
+                    db.saveAllBots();
                 }
 
                 console.log(`[AutonomousWorker] Bot #${bot.id} trade swap successfully executed.`);
@@ -368,6 +534,20 @@ class AutonomousWorker {
                             exitGas: execResult.gasCostETH,
                             realisedPnL
                         });
+                        // Phase 7: feed the realised P&L back into the risk
+                        // service (daily-loss limit, drawdown, per-bot halt).
+                        // Best-effort: a failure here must never lose a close.
+                        try {
+                            const bots = db.getAllBots();
+                            let capital = null;
+                            for (const owner of Object.values(bots)) {
+                                const found = (owner?.bots || []).find(b => String(b.id) === String(pos.botId));
+                                if (found && Number.isFinite(Number(found.initialCapital))) { capital = Number(found.initialCapital); break; }
+                            }
+                            this._getRiskService().recordTradeResult({ botId: pos.botId, botCapitalUsd: capital, pnlUsd: realisedPnL });
+                        } catch (riskErr) {
+                            console.error('[AutonomousWorker] Risk ledger update failed:', riskErr.message);
+                        }
                         console.log(`[AutonomousWorker] Position ${pos.positionId} closed with P&L: $${realisedPnL} USD`);
                     }
                 } catch (e) {
@@ -378,32 +558,50 @@ class AutonomousWorker {
     }
 
     /**
-     * Fetches current market prices from CoinGecko or on-chain.
+     * Fetches current market prices from the data-feed service (CoinGecko
+     * spot, via the shared server cache when injected). Phase 2: there are
+     * NO fallback prices any more. A token that cannot be priced is simply
+     * absent from the result; the tick skips the cycle on an empty result,
+     * and triggerTradeExecution refuses new trades when the traded token's
+     * price is missing or stale. _lastPriceAt is the real fetch time of
+     * the data, so the risk gate's 5-minute STALE_DATA check measures real
+     * data age instead of Date.now().
      */
     async getMarketPrices() {
-        try {
-            const ids = 'ethereum,usd-coin,wrapped-bitcoin,pepe,solana';
-            const r = await fetch(`https://api.coingecko.com/api/v3/simple/price?ids=${ids}&vs_currencies=usd`);
-            const data = await r.json();
-            return {
-                'WETH': data['ethereum']?.usd || 3200,
-                'USDC': data['usd-coin']?.usd || 1,
-                'WBTC': data['wrapped-bitcoin']?.usd || 65000,
-                'cbBTC': data['wrapped-bitcoin']?.usd || 65000,
-                'PEPE': data['pepe']?.usd || 0.00001,
-                'SOL': data['solana']?.usd || 145
-            };
-        } catch (e) {
-            console.warn('[AutonomousWorker] Failed to query online CoinGecko feed, using default fallback prices');
-            return {
-                'WETH': 3200,
-                'USDC': 1,
-                'WBTC': 65000,
-                'cbBTC': 65000,
-                'PEPE': 0.00001,
-                'SOL': 145
-            };
+        const svc = this._getDataFeedService();
+        const tokens = ['WETH', 'USDC', 'WBTC', 'cbBTC', 'PEPE', 'SOL'];
+        const prices = {};
+        let newestAt = null;
+        let anyStale = false;
+        for (const token of tokens) {
+            let r;
+            try {
+                r = await svc.getSpotPrice(token);
+            } catch (e) {
+                console.warn(`[AutonomousWorker] Spot feed failed for ${token}:`, e.message);
+                r = { price: null, fetchedAt: null, stale: true };
+            }
+            if (r && typeof r.price === 'number' && Number.isFinite(r.price) && r.price > 0) {
+                prices[token] = r.price;
+                this._priceFresh[token] = !r.stale;
+                this._priceAt[token] = r.fetchedAt || null;
+                if (r.stale) anyStale = true;
+                if (r.fetchedAt) newestAt = newestAt === null ? r.fetchedAt : Math.max(newestAt, r.fetchedAt);
+            } else {
+                this._priceFresh[token] = false;
+                this._priceAt[token] = null;
+                anyStale = true;
+            }
         }
+        // Phase 2: no usable price at all — the tick still runs (monitoring
+        // and exits continue on positionManager data), but no new trade can
+        // be sized or gated, so triggerTradeExecution cannot proceed.
+        this._priceFeedStale = anyStale;
+        this._lastPriceAt = newestAt;
+        if (Object.keys(prices).length === 0) {
+            console.warn('[AutonomousWorker] Spot feed unavailable for every token — no prices this cycle');
+        }
+        return prices;
     }
 }
 

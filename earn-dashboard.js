@@ -58,7 +58,30 @@
             const a = await window.getPrivyAddress();
             if (a) { state.address = a; return a; }
         }
+        // Same source of truth as the trade logger (index.html
+        // getCurrentUserAddress): the demo address and any connected wallet
+        // address, not Privy only. The panels used to gate on Privy alone,
+        // so a demo/MetaMask session saw "Connect a wallet" while its trades
+        // were logging under the demo address all along.
+        if (typeof window.getCurrentUserAddress === 'function') {
+            const a = window.getCurrentUserAddress();
+            if (a) { state.address = a; return a; }
+        }
+        try {
+            const a = localStorage.getItem('ta_wallet_address') || localStorage.getItem('ta_demo_address');
+            if (a) { state.address = a; return a; }
+        } catch (e) { /* private mode */ }
         return null;
+    }
+
+    // The server guards the per-address reads behind requireSession, so the
+    // panels must send the session id the sign-in minted — without it every
+    // fetch 401s even with the right address.
+    function sessionHeaders() {
+        try {
+            const sid = localStorage.getItem('ta_session_id');
+            return sid ? { 'x-session-id': sid } : {};
+        } catch (e) { return {}; }
     }
 
     // ─── Earn tab ────────────────────────────────────────────────
@@ -89,7 +112,7 @@
         state.busy = true;
 
         try {
-            const res = await fetch('/api/tasks/' + addr);
+            const res = await fetch('/api/tasks/' + addr, { headers: sessionHeaders() });
             const data = await res.json();
             if (!data.success) throw new Error(data.error || 'Could not load tasks');
 
@@ -253,7 +276,7 @@
         if (!addr) { root.innerHTML = '<tr><td colspan="6">Connect a wallet to see the trade log.</td></tr>'; return; }
 
         try {
-            const res = await fetch('/api/user/tradelogs?address=' + addr);
+            const res = await fetch('/api/user/tradelogs?address=' + addr, { headers: sessionHeaders() });
             const data = await res.json();
             if (!data.success) throw new Error(data.error || 'Could not load the trade log');
             let logs = annotateTradeLogs(data.tradeLogs || []);
@@ -311,7 +334,7 @@
 
         root.innerHTML = '<p class="earn-empty">Loading P&amp;L…</p>';
         try {
-            const res = await fetch('/api/accounting/' + addr);
+            const res = await fetch('/api/accounting/' + addr, { headers: sessionHeaders() });
             const data = await res.json();
             if (!data.success) throw new Error(data.error || 'Could not load accounting');
             state.accounting = data;

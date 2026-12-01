@@ -791,176 +791,30 @@ console.log(
 // REGIME CLASSIFICATION FUNCTIONS
 // ══════════════════════════════════════════════════════════════════
 
-/**
- * Calculate RSI (Relative Strength Index)
- * Optimized: Single-pass Wilder's RSI calculation computing initial average gains/losses
- * over the initial period and applying smoothing in a single pass without Math.max overhead (~1.6x speedup).
- * @param {number[]} prices - Array of closing prices
- * @param {number} period - RSI period (default 14)
- * @returns {number} RSI value (0-100)
- */
-function calculateRSI(prices, period = 14) {
-  const len = prices.length;
-  if (len < period + 1) return 50; // Neutral RSI if not enough data
-
-  let gains = 0;
-  let losses = 0;
-
-  // Compute initial average gain and loss over the first period
-  for (let i = 1; i <= period; i++) {
-    const change = prices[i] - prices[i - 1];
-    if (change > 0) gains += change;
-    else losses -= change;
+// ══════════════════════════════════════════════════════════════════
+// REGIME CLASSIFICATION FUNCTIONS — DELEGATED (Phase 3)
+// ══════════════════════════════════════════════════════════════════
+//
+// The indicator maths and the classifier used to live here, duplicated in
+// crucible-regime.js and regime-strategy-lab.js (which even used a
+// different ATR). They now live in exactly one place:
+// services/RegimeService.js. These aliases keep every existing caller and
+// export working unchanged — the maths is byte-for-byte the same.
+// In Node this file requires the service; in the browser it uses
+// window.RegimeService (services/RegimeService.js must load first).
+const RegimeServiceForCrucible = (function () {
+  if (typeof require === 'function') {
+    try { return require('./services/RegimeService.js'); } catch (_) { /* fall through */ }
   }
-
-  let avgGain = gains / period;
-  let avgLoss = losses / period;
-
-  // Calculate subsequent RSI values using Wilder's smoothing in a single loop
-  for (let i = period + 1; i < len; i++) {
-    const change = prices[i] - prices[i - 1];
-    const gain = change > 0 ? change : 0;
-    const loss = change < 0 ? -change : 0;
-
-    avgGain = (avgGain * (period - 1) + gain) / period;
-    avgLoss = (avgLoss * (period - 1) + loss) / period;
-  }
-
-  if (avgLoss === 0) return avgGain === 0 ? 50 : 100;
-  const rs = avgGain / avgLoss;
-  return 100 - 100 / (1 + rs);
-}
-
-/**
- * Calculate ATR (Average True Range) as percentage of price.
- *
- * ATR is an average over a WINDOW of `period` candles - not over every value
- * that happens to be in the array. The previous version accumulated every
- * true range from index 0 to the end but then divided by `period` alone, so
- * feeding it 50 candles produced an ATR roughly 3.5x too large (11.47% on a
- * series whose true ATR was ~2.8%). That fed straight into classifyRegime(),
- * whose `atrPercent > 5` test then labelled ordinary markets HIGH_VOL.
- *
- * Fixed by windowing to the most recent `period` candles and dividing by the
- * number of candles actually summed. `avgPrice` is the latest close, which is
- * the reference ATR is conventionally expressed against.
- *
- * @param {number[]} highs - Array of high prices
- * @param {number[]} lows - Array of low prices
- * @param {number[]} closes - Array of closing prices
- * @param {number} period - ATR period (default 14)
- * @returns {number} ATR as percentage of the latest close
- */
-function calculateATR(highs, lows, closes, period = 14) {
-  const len = closes.length;
-  // Need at least 2 closes for a previous-close reference, and a positive period.
-  if (len < 2 || period < 1) return 0;
-
-  // The true range for candle i needs close[i-1], so the usable window ends at
-  // len-1 and starts at least one bar back. Cap the window at the array size.
-  const window = Math.min(period, len - 1);
-  const start = len - window;
-
-  let trSum = 0;
-  for (let i = start; i < len; i++) {
-    const high = highs[i];
-    const low = lows[i];
-    const prevClose = closes[i - 1];
-
-    const tr1 = high - low;
-    const tr2 = high > prevClose ? high - prevClose : prevClose - high;
-    const tr3 = low > prevClose ? low - prevClose : prevClose - low;
-
-    let tr = tr1;
-    if (tr2 > tr) tr = tr2;
-    if (tr3 > tr) tr = tr3;
-
-    trSum += tr;
-  }
-
-  const atr = trSum / window;
-  const lastClose = closes[len - 1];
-  if (!(lastClose > 0)) return 0;
-  return (atr / lastClose) * 100;
-}
-
-/**
- * Calculate SMA (Simple Moving Average)
- * Optimized: Direct indexed loop over period elements instead of prices.slice(-period).reduce(...)
- * to eliminate temporary array allocation (~3x speedup).
- * @param {number[]} prices - Array of prices
- * @param {number} period - SMA period (default 20)
- * @returns {number} SMA value
- */
-function calculateSMA(prices, period = 20) {
-  const len = prices.length;
-  if (len < period) return prices[len - 1]; // Return latest if not enough data
-
-  let sum = 0;
-  const start = len - period;
-  for (let i = start; i < len; i++) {
-    sum += prices[i];
-  }
-  return sum / period;
-}
-
-/**
- * Classify market regime based on RSI, ATR, and price vs SMA
- * @param {number} rsi - RSI value
- * @param {number} atrPercent - ATR as percentage of price
- * @param {number} price - Current price
- * @param {number} sma - Simple moving average value
- * @returns {string} Regime classification: 'BULL', 'BEAR', 'HIGH_VOL', or 'CHOP'
- */
-function classifyRegime(rsi, atrPercent, price, sma) {
-  // BULL: RSI > 60 AND price > SMA
-  // BEAR: RSI < 40 AND price < SMA
-  // HIGH_VOL: ATR% > 5% (high volatility)
-  // CHOP: Everything else (consolidation/ranging)
-
-  if (atrPercent > 5) {
-    return "HIGH_VOL";
-  } else if (rsi > 60 && price > sma) {
-    return "BULL";
-  } else if (rsi < 40 && price < sma) {
-    return "BEAR";
-  } else {
-    return "CHOP";
-  }
-}
-
-/**
- * Compute every indicator the regime classifier needs from one set of candles.
- *
- * This exists so callers cannot accidentally mix indicators computed over
- * different windows - the single most common way a regime read goes wrong.
- * `atrPercent` and `rsi` here are exactly the values classifyRegime() expects.
- *
- * @param {Object} candles - { high: number[], low: number[], close: number[], timestamp?: number[] }
- * @param {Object} [opts] - { rsiPeriod = 14, atrPeriod = 14, smaPeriod = 20 }
- * @returns {{price:number, rsi:number, atrPercent:number, sma:number, trend:number}|null}
- */
-function buildIndicators(candles, opts = {}) {
-  const { rsiPeriod = 14, atrPeriod = 14, smaPeriod = 20 } = opts;
-  const close = candles && candles.close;
-  const high = candles && candles.high;
-  const low = candles && candles.low;
-  if (!Array.isArray(close) || !Array.isArray(high) || !Array.isArray(low)) return null;
-  if (close.length < 2) return null;
-
-  const price = close[close.length - 1];
-  if (!(price > 0)) return null;
-
-  return {
-    price,
-    rsi: calculateRSI(close, rsiPeriod),
-    atrPercent: calculateATR(high, low, close, atrPeriod),
-    sma: calculateSMA(close, smaPeriod),
-    // Slope of the SMA in percent - a secondary confirmation the caller can
-    // use to distinguish a genuine trend from a single spike.
-    trend: ((price - calculateSMA(close, smaPeriod)) / price) * 100,
-  };
-}
+  if (typeof window !== 'undefined' && window.RegimeService) return window.RegimeService;
+  if (typeof globalThis !== 'undefined' && globalThis.RegimeService) return globalThis.RegimeService;
+  throw new Error('crucible-test.js: RegimeService not available — load services/RegimeService.js first');
+})();
+const calculateRSI = RegimeServiceForCrucible.calculateRSI;
+const calculateATR = RegimeServiceForCrucible.calculateATR;
+const calculateSMA = RegimeServiceForCrucible.calculateSMA;
+const classifyRegime = RegimeServiceForCrucible.classifyFromIndicators;
+const buildIndicators = RegimeServiceForCrucible.buildIndicators;
 
 function getRegimeFixtures() {
   return {

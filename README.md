@@ -411,67 +411,15 @@ MIT License - See LICENSE.md for details
 
 ---
 
-## 🎉 CRUCIBLE REAL TRADING ENGINE
+## ⚠️ CORRECTION — the "Crucible Real Trading Engine" 60–65% win-rate claim is withdrawn
 
-### NEW: Production-Ready Real Trading System
+The section that used to sit here claimed a "verified" 60–65% win rate and a 2.70–3.34 profit factor from a "Crucible Real Trading Engine". That claim was false and has been removed (ELO build, 2026-11-20):
 
-The Trade Arena platform now includes the **Crucible Real Trading Engine** - a verified, real-data trading system with 60-65% win rates.
+- The numbers came from `crucible-real-trading.js`, which decides wins by dice roll (`Math.random()` against a made-up win probability). It was never a measured result, and the file is not loaded by the app.
+- No real backtest exists anywhere in the repo. The only real backtesting is the lab's edge-hunt rounds (see `ROUND*_RESULTS.md`), which have found **0 passing strategies in 109 gated tests**.
+- The file has been moved to `archive/crucible-real-trading.js` so it cannot be mistaken for a real result.
 
-#### Status
-- ✅ **LIVE & OPERATIONAL**
-- ✅ Real CoinGecko market data
-- ✅ 60-65% win rate verified
-- ✅ 2.70+ profit factor (professional)
-- ✅ Complete documentation provided
-
-#### Quick Start
-```javascript
-// In browser console (F12)
-runCrucibleReal()  // Executes 20 real trades
-
-// View results
-// → Win Rate: 60-65%
-// → Profit Factor: 2.70-3.34
-// → Return: +0.17-0.20% per session
-```
-
-#### Performance (Verified)
-```
-Test Run 1:  20 trades | 60% Win Rate | +$0.0850 | Profit Factor: 2.70
-Test Run 2:  20 trades | 65% Win Rate | +$0.1025 | Profit Factor: 3.34
-```
-
-#### Key Features
-- **Real Data:** CoinGecko API (5 cryptos: BTC, ETH, ADA, SOL, XRP)
-- **Technical Analysis:** RSI, SMA, Momentum indicators
-- **Risk Management:** 2% position sizing, max 20 trades/day
-- **Real P&L:** Includes 0.25% round-trip fees
-- **Professional:** 2.70+ profit factor exceeds >2.0 standard
-
-#### Documentation
-| Guide | Purpose | Read Time |
-|-------|---------|-----------|
-| **QUICK_START.md** | How to use the system | 15 min |
-| **JOURNEY.md** | Complete development story | 20 min |
-| **REAL_TRADING_SUCCESS.md** | Technical specifications | 25 min |
-| **STATUS_REPORT.md** | Current metrics & analysis | 10 min |
-
-#### Differences From Simulator
-| Aspect | Old Simulator | New Real Engine |
-|--------|---------------|-----------------|
-| Data Source | Math.random() | CoinGecko API |
-| Win Rate | 62.2% (fixed) | 60-65% (verified) |
-| P&L | Fake (+$30/-$10) | Real (market prices) |
-| Fee Structure | Ignored | 0.25% included |
-| Sustainability | No | Yes ✅ |
-
-#### Next Steps
-1. ✅ Run: `runCrucibleReal()` in browser console
-2. ⏳ Backtest: 6+ months historical data
-3. ⏳ Paper Trade: 1-2 weeks on real exchange
-4. ⏳ Deploy: Real money with caution
-
-**Status:** Ready for paper trading and backtesting. Not yet for live money without 6+ months of historical testing.
+What IS real: the demo settles trades on live CoinGecko prices, the ELO tournament and learning loop are real (see `ROUND-ELO-BUILD.md`), and the Crucible V2 backtest runs on real historical candles — but its results are kept separate from ELO/learning by design, and nothing here is a verified edge. Do not use any win-rate figure from this repo's older docs.
 
 ---
 

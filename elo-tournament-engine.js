@@ -101,6 +101,28 @@ function checkForEvolution() {
         const leader = getLeaderAgent();
         console.log(`[ELO] EVOLUTION REACHED: Generation ${eloState.generation}. Leader: ${leader.toUpperCase()}`);
 
+        // REAL evolution action (ELO build 2026-11-20): before this, a
+        // generation bump only logged. The tournament's verdict is now
+        // applied to voting weight: the lowest-rated agent's LEARNED weight
+        // is re-seeded to its ELO-derived weight (low, because it is
+        // losing), so the bump measurably changes the next ensemble instead
+        // of only writing a history row. The leader is left alone — its
+        // weight is already boosted through getWeightedConsensus. If the
+        // learning model isn't loaded in this context, the action is
+        // recorded as not applied rather than failing.
+        const bottomEntry = Object.entries(eloState.agents).sort((a, b) => a[1].rating - b[1].rating)[0];
+        const bottomKey = bottomEntry ? bottomEntry[0] : null;
+        const reseededWeight = bottomKey ? getWeightFromElo(bottomKey) : null;
+        let evolutionApplied = false;
+        try {
+            if (bottomKey && typeof agentWeights !== 'undefined' && agentWeights && typeof agentWeights[bottomKey] === 'number') {
+                agentWeights[bottomKey] = reseededWeight;
+                evolutionApplied = true;
+                if (typeof saveLearningState === 'function') saveLearningState();
+                if (typeof logLearn === 'function') logLearn(`ELO Gen ${eloState.generation}: ${bottomKey.toUpperCase()} re-seeded to ELO weight ${reseededWeight.toFixed(2)}`, 'warn');
+            }
+        } catch (e) {}
+
         // Push to history
         eloState.history.push({
             gen: eloState.generation,
@@ -109,7 +131,8 @@ function checkForEvolution() {
             // adding or removing an agent silently skewed the average.
             avgElo: all.reduce((s, a) => s + a.rating, 0) / all.length,
             totalMatches,
-            timestamp: Date.now()
+            timestamp: Date.now(),
+            evolutionAction: bottomKey ? { bottomAgent: bottomKey, reseededWeight, applied: evolutionApplied } : null
         });
 
         if (typeof SFX !== 'undefined') SFX.bigWin();
@@ -218,10 +241,89 @@ function normalizeState(parsed) {
     return fresh;
 }
 
+// ── Server-side persistence (ELO build 2026-11-20) ──
+// ELO used to live in localStorage only: every device ran a separate
+// tournament and clearing storage reset it. The server is now the source of
+// truth; localStorage is the offline cache. Sync is debounced because
+// recordEloMatch fires once per agent per trade (5 writes per close).
+const ELO_SERVER_DEBOUNCE_MS = 500;
+let eloServerSyncTimer = null;
+
+function getEloAddress() {
+    try {
+        if (typeof window === 'undefined') return null;
+        return window.currentUserAddress
+            || (typeof localStorage !== 'undefined' && (localStorage.getItem('ta_wallet_address') || localStorage.getItem('ta_demo_address')))
+            || null;
+    } catch (e) { return null; }
+}
+
+function getEloTotalMatches(state) {
+    if (!state || !state.agents) return 0;
+    return Object.values(state.agents).reduce((s, a) => s + (a.matches || 0), 0);
+}
+
+// POST the full ELO state to the server. Returns a promise resolving to
+// true on success. No-op (resolves false) with no address or no fetch.
+function syncEloStateToServer() {
+    const addr = getEloAddress();
+    if (!addr || typeof fetch === 'undefined') return Promise.resolve(false);
+    return fetch('/api/user/elo/' + encodeURIComponent(addr), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-session-id': (typeof localStorage !== 'undefined' && localStorage.getItem('ta_session_id')) || '' },
+        body: JSON.stringify({ elo: eloState })
+    })
+    .then(r => r.json())
+    .then(d => {
+        // Evolution (audit §8.6): when this sync crossed a generation
+        // boundary the server ran the evolution loop and returns the new
+        // genomes in d.evolution. Apply them so selection actually changes
+        // the next ensemble instead of only writing a history row. The
+        // server is authoritative here; the local re-seed in
+        // checkForEvolution is an optimistic tweak the server genomes
+        // supersede.
+        if (d && d.evolution && d.evolution.applied && typeof window.applyEvolutionGenomes === 'function') {
+            try { window.applyEvolutionGenomes(d.evolution); } catch (e) {}
+        }
+        return !!(d && d.success);
+    })
+    .catch(() => false);
+}
+
 function saveEloState() {
     try {
         localStorage.setItem('ta_elo_v4', JSON.stringify(eloState));
     } catch(e) {}
+    // Debounced server sync: one POST per trade, not one per agent match.
+    try {
+        if (eloServerSyncTimer) clearTimeout(eloServerSyncTimer);
+        eloServerSyncTimer = setTimeout(() => { syncEloStateToServer(); }, ELO_SERVER_DEBOUNCE_MS);
+    } catch(e) {}
+}
+
+// Load the server state and adopt it when it has at least as much history
+// as this browser; otherwise this browser is ahead (e.g. offline trades)
+// and pushes its state up instead. Returns a promise resolving to true
+// when the server state was adopted.
+async function loadEloStateFromServer() {
+    const addr = getEloAddress();
+    if (!addr || typeof fetch === 'undefined') return false;
+    try {
+        const res = await fetch('/api/user/elo/' + encodeURIComponent(addr), {
+            headers: { 'x-session-id': (typeof localStorage !== 'undefined' && localStorage.getItem('ta_session_id')) || '' }
+        });
+        const d = await res.json();
+        if (!d || !d.success || !d.elo) return false;
+        const serverState = normalizeState(d.elo);
+        if (getEloTotalMatches(serverState) >= getEloTotalMatches(eloState)) {
+            eloState = serverState;
+            saveEloState(); // refresh the local cache from the server state
+            if (typeof renderEloArena === 'function') renderEloArena();
+            return true;
+        }
+        await syncEloStateToServer();
+        return false;
+    } catch (e) { return false; }
 }
 
 function loadEloState() {
@@ -239,6 +341,7 @@ function loadEloState() {
  * UI: Render ELO Arena
  */
 function renderEloArena() {
+    if (typeof document === 'undefined') return; // no DOM (tests / Node)
     const container = document.getElementById('eloArenaRows');
     if (!container) return;
 
@@ -270,6 +373,9 @@ window.recordEloMatch = recordEloMatch;
 window.getWeightFromElo = getWeightFromElo;
 window.renderEloArena = renderEloArena;
 window.loadEloState = loadEloState;
+window.syncEloStateToServer = syncEloStateToServer;
+window.loadEloStateFromServer = loadEloStateFromServer;
+window.getEloState = function() { return JSON.parse(JSON.stringify(eloState)); };
 
 // Initial Load
 loadEloState();

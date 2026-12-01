@@ -145,9 +145,12 @@ class StaffEngine {
                 // production it resolved to the visitor's own machine and CSP
                 // blocked it ("Refused to connect because it violates the
                 // document's Content Security Policy").
+                // Phase 8: /api/maintenance/log now requires a session
+                // (audit §7.2 #8) — send the stored session id; without one
+                // the log is refused (401) and the warn is caught below.
                 await fetch('/api/maintenance/log', {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    headers: { 'Content-Type': 'application/json', 'x-session-id': localStorage.getItem('ta_session_id') || '' },
                     body: JSON.stringify({ agent: agentId, message, level: type.toUpperCase() })
                 });
             } catch (e) {

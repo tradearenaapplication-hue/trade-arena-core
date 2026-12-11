@@ -1220,7 +1220,7 @@ describe("Path Traversal Protection (proxy.js)", () => {
 // escapeHTML is defined inside index.html as a browser script
 // and is not a Node module, so we replicate the implementation
 // here to enable unit-testing without a browser environment.
-// Keep this definition in sync with index.html:1304-1312.
+// Keep this definition in sync with index.html:2062-2071.
 // ─────────────────────────────────────────────────────────
 const escapeHTML = (str) => {
   if (!str) return '';
@@ -8516,6 +8516,2517 @@ async function run() {
 
   process.exit(process.exitCode || 0);
 }
+
+// Phase 4 — Signal Definitions unit tests (SNIPPET — merge into tests.js).
+//
+// Self-contained pure-function reference implementations of the Phase 4
+// signal definitions (see quant-lab/PHASE4_SIGNAL_DEFINITIONS.md). The
+// Python lab (lab/phase4.py + strategies/*) is the backtest
+// implementation; these JS functions are the same definitions with the
+// same thresholds, written so the repo suite can pin them on synthetic
+// candle series. If the two ever disagree, the prereg text governs and
+// both must be fixed.
+//
+// Harness notes (Phase 3 lessons, pinned here too): the suite's custom
+// `expect` has NO `.not` — use `.includes(...)).toBe(false)` and friends.
+// Thresholds are strict inequalities throughout, matching the preregs.
+
+describe("Phase 4 — Signal Definitions (Engine 8 + MFIN)", () => {
+  // ── Shared pure helpers (mirror lab/phase4.py) ──────────────────────
+  // candles: { open, high, low, close, volume[], timestamp[] } arrays.
+  function candlesFrom(closes, opts) {
+    opts = opts || {};
+    const spread = opts.spread != null ? opts.spread : 0.002;
+    const out = { open: [], high: [], low: [], close: closes.slice(), timestamp: [] };
+    for (let i = 0; i < closes.length; i++) {
+      const c = closes[i];
+      out.open.push(c);
+      out.high.push(c * (1 + spread));
+      out.low.push(c * (1 - spread));
+      out.timestamp.push(1700000000000 + i * 86400000);
+    }
+    if (opts.volume) out.volume = opts.volume.slice();
+    return out;
+  }
+
+  function sma(values, period) {
+    const out = new Array(values.length).fill(null);
+    for (let i = period - 1; i < values.length; i++) {
+      let s = 0;
+      for (let j = i - period + 1; j <= i; j++) s += values[j];
+      out[i] = s / period;
+    }
+    return out;
+  }
+
+  function stdev(values, period) {
+    const out = new Array(values.length).fill(null);
+    for (let i = period - 1; i < values.length; i++) {
+      const m = sma(values, period)[i];
+      let s = 0;
+      for (let j = i - period + 1; j <= i; j++) s += (values[j] - m) * (values[j] - m);
+      out[i] = Math.sqrt(s / (period - 1));
+    }
+    return out;
+  }
+
+  // Bollinger bandwidth BBW = 4*sd20/sma20; squeeze[i] is true when
+  // BBW[i] is below the 20th percentile of the trailing 20 BBW values.
+  function bollingerSqueeze(closes) {
+    const m20 = sma(closes, 20);
+    const sd20 = stdev(closes, 20);
+    const bbw = closes.map((_, i) =>
+      m20[i] == null || sd20[i] == null ? null : (4 * sd20[i]) / m20[i]);
+    const out = new Array(closes.length).fill(false);
+    for (let i = 39; i < closes.length; i++) {
+      const window = bbw.slice(i - 19, i + 1).filter((v) => v != null);
+      if (window.length < 20) continue;
+      const sorted = window.slice().sort((a, b) => a - b);
+      const p20 = sorted[Math.floor(0.2 * (sorted.length - 1))];
+      out[i] = bbw[i] < p20;
+    }
+    return out;
+  }
+
+  function trailingSum(values, n) {
+    const out = new Array(values.length).fill(null);
+    for (let i = n - 1; i < values.length; i++) {
+      let s = 0;
+      for (let j = i - n + 1; j <= i; j++) s += values[j];
+      out[i] = s;
+    }
+    return out;
+  }
+
+  function firedInWindow(flags, i, n) {
+    for (let j = Math.max(0, i - n + 1); j <= i; j++) if (flags[j]) return true;
+    return false;
+  }
+
+  // ── Signal definitions (prereg thresholds, verbatim) ────────────────
+  // QLC (R116): squeeze in trailing 7d AND V7 < 0.8 * V7(-7d) AND close > SMA20.
+  function qlcFires(candles, i) {
+    if (i < 39 || !candles.volume) return false;
+    const squeeze = bollingerSqueeze(candles.close);
+    if (!firedInWindow(squeeze, i, 7)) return false;
+    const v7 = trailingSum(candles.volume, 7);
+    if (v7[i] == null || v7[i - 7] == null) return false;
+    if (!(v7[i] < 0.8 * v7[i - 7])) return false;
+    const m20 = sma(candles.close, 20);
+    return candles.close[i] > m20[i];
+  }
+
+  // Volatility Singularity (R117): squeeze in trailing 14d AND volume
+  // spike (>2x 20d mean daily volume) in trailing 7d AND |R7| > 5%.
+  // Returns +1 (long), -1 (short), 0 (no signal).
+  function singularitySignal(candles, i) {
+    if (i < 39 || !candles.volume) return 0;
+    const squeeze = bollingerSqueeze(candles.close);
+    if (!firedInWindow(squeeze, i, 14)) return 0;
+    const mean20 = sma(candles.volume, 20);
+    let spike = false;
+    for (let j = Math.max(0, i - 6); j <= i; j++) {
+      if (mean20[j] != null && candles.volume[j] > 2 * mean20[j]) spike = true;
+    }
+    if (!spike) return 0;
+    const r7 = candles.close[i] / candles.close[i - 7] - 1;
+    if (Math.abs(r7) <= 0.05) return 0;
+    return r7 > 0 ? 1 : -1;
+  }
+
+  // Liquidity Exhaustion Reversal (R118): |R7| > 10% AND V7 < V7(-7d).
+  // Returns +1 (long = fade a down-move), -1 (short = fade an up-move), 0.
+  function exhaustionSignal(candles, i) {
+    if (i < 14 || !candles.volume) return 0;
+    const r7 = candles.close[i] / candles.close[i - 7] - 1;
+    if (Math.abs(r7) <= 0.1) return 0;
+    const v7 = trailingSum(candles.volume, 7);
+    if (v7[i] == null || v7[i - 7] == null) return 0;
+    if (!(v7[i] < v7[i - 7])) return 0;
+    return r7 > 0 ? -1 : 1;
+  }
+
+  // MFIN #3 computable core: squeeze in trailing 7d AND volume
+  // contraction (V7 < 0.8 * V7(-7d)). No direction — covered by QLC.
+  function mfin3Fires(candles, i) {
+    if (i < 39 || !candles.volume) return false;
+    const squeeze = bollingerSqueeze(candles.close);
+    if (!firedInWindow(squeeze, i, 7)) return false;
+    const v7 = trailingSum(candles.volume, 7);
+    if (v7[i] == null || v7[i - 7] == null) return false;
+    return v7[i] < 0.8 * v7[i - 7];
+  }
+
+  // ── Synthetic series ────────────────────────────────────────────────
+  // Flat 40 bars then a rise: no squeeze (bandwidth is 0 on flat bars,
+  // so BBW is not BELOW its own 20th percentile — flat is the floor).
+  function flatCloses() { const c = []; for (let i = 0; i < 60; i++) c.push(100); return c; }
+  // 20 noisy bars (±3) then 20 quiet bars (±0.05): the quiet stretch is
+  // a genuine squeeze — its bandwidth sits far below the 20th percentile
+  // of a trailing window that still contains noisy bars.
+  function noisyThenQuietCloses() {
+    const c = [];
+    for (let i = 0; i < 20; i++) c.push(100 + 3 * Math.sin(i));
+    for (let i = 0; i < 20; i++) c.push(100 + 0.05 * Math.sin(i));
+    return c;
+  }
+  // Quiet stretch then a short sharp rise (4 bars, +2 each): squeeze
+  // fired in the last 7d, breakout above SMA20. The rise is short so the
+  // quiet days stay inside the 7d squeeze window.
+  function compressThenRiseCloses() {
+    const c = noisyThenQuietCloses();
+    for (let i = 0; i < 4; i++) c.push(100 + (i + 1) * 2);
+    return c;
+  }
+  function compressThenFallCloses() {
+    const c = noisyThenQuietCloses();
+    for (let i = 0; i < 4; i++) c.push(100 - (i + 1) * 2);
+    return c;
+  }
+  // Sharp 7-day rise / fall on the quiet base (exhaustion setups).
+  function spikeUpCloses() {
+    const c = noisyThenQuietCloses();
+    for (let i = 0; i < 7; i++) c.push(100 + (i + 1) * 2);
+    return c;
+  }
+  function spikeDownCloses() {
+    const c = noisyThenQuietCloses();
+    for (let i = 0; i < 7; i++) c.push(100 - (i + 1) * 2);
+    return c;
+  }
+  function decliningVolume(n, start) {
+    const v = [];
+    for (let i = 0; i < n; i++) v.push(start * Math.pow(0.92, i));
+    return v;
+  }
+  function flatVolume(n) { return new Array(n).fill(1000); }
+
+  // ── Bollinger squeeze primitive ─────────────────────────────────────
+  it("bollingerSqueeze: flat series never squeezes (bandwidth is at its own floor)", () => {
+    const sq = bollingerSqueeze(flatCloses());
+    expect(sq.includes(true)).toBe(false);
+  });
+
+  it("bollingerSqueeze: quiet stretch squeezes, growing-volatility stretch does not", () => {
+    const quiet = noisyThenQuietCloses();
+    // Amplitude grows steadily, so the latest bandwidth is above its own
+    // trailing 20th percentile — no squeeze at the end.
+    const growing = [];
+    for (let i = 0; i < 40; i++) growing.push(100 + 0.1 * i * Math.sin(i));
+    expect(bollingerSqueeze(quiet).slice(39).includes(true)).toBe(true);
+    expect(bollingerSqueeze(growing).slice(39).includes(true)).toBe(false);
+  });
+
+  it("bollingerSqueeze: needs 40 bars before it can fire", () => {
+    const short = bollingerSqueeze(compressThenRiseCloses().slice(0, 30));
+    expect(short.includes(true)).toBe(false);
+  });
+
+  // ── QLC (R116) ──────────────────────────────────────────────────────
+  it("qlcFires: compression + contracting volume + breakout fires; flat volume does not", () => {
+    const closes = compressThenRiseCloses();
+    const n = closes.length;
+    const withDecline = candlesFrom(closes, { volume: decliningVolume(n, 1000) });
+    const withFlat = candlesFrom(closes, { volume: flatVolume(n) });
+    // Last bar: squeezed in the last 7d, volume contracted, close > SMA20.
+    expect(qlcFires(withDecline, n - 1)).toBe(true);
+    // Same prices, flat volume: the contraction leg fails.
+    expect(qlcFires(withFlat, n - 1)).toBe(false);
+  });
+
+  it("qlcFires: no breakout, no fire (close below SMA20)", () => {
+    const closes = compressThenFallCloses(); // short fall after the quiet stretch
+    const n = closes.length;
+    const c = candlesFrom(closes, { volume: decliningVolume(n, 1000) });
+    expect(qlcFires(c, n - 1)).toBe(false);
+  });
+
+  it("qlcFires: returns false without volume data or below 40 bars", () => {
+    const closes = compressThenRiseCloses();
+    expect(qlcFires(candlesFrom(closes), closes.length - 1)).toBe(false);
+    expect(qlcFires(candlesFrom(closes.slice(0, 30),
+      { volume: decliningVolume(30, 1000) }), 29)).toBe(false);
+  });
+
+  // ── Volatility Singularity (R117) ───────────────────────────────────
+  it("singularitySignal: squeeze + volume spike + big up-move returns +1", () => {
+    const closes = spikeUpCloses();
+    const n = closes.length;
+    const vols = flatVolume(n);
+    vols[n - 1] = 5000; // spike on the last bar (>2x the 20d mean)
+    const c = candlesFrom(closes, { volume: vols });
+    expect(singularitySignal(c, n - 1)).toBe(1);
+  });
+
+  it("singularitySignal: same setup with a big down-move returns -1", () => {
+    const closes = spikeDownCloses();
+    const n = closes.length;
+    const vols = flatVolume(n);
+    vols[n - 1] = 5000;
+    const c = candlesFrom(closes, { volume: vols });
+    expect(singularitySignal(c, n - 1)).toBe(-1);
+  });
+
+  it("singularitySignal: no volume spike, no signal; small move, no signal", () => {
+    const closes = spikeUpCloses();
+    const n = closes.length;
+    const noSpike = candlesFrom(closes, { volume: flatVolume(n) });
+    expect(singularitySignal(noSpike, n - 1)).toBe(0);
+    const small = noisyThenQuietCloses();
+    for (let i = 0; i < 7; i++) small.push(100 + i * 0.2); // +1.2% over 7d
+    const m = small.length;
+    const vols = flatVolume(m);
+    vols[m - 1] = 5000;
+    expect(singularitySignal(candlesFrom(small, { volume: vols }), m - 1)).toBe(0);
+  });
+
+  it("singularitySignal: |R7| just below 5% does not fire, just above does (strict >)", () => {
+    // R7 ≈ +4.85% (below) vs ≈ +5.05% (above); squeeze + spike both hold.
+    function moveBy(step) {
+      const closes = noisyThenQuietCloses();
+      for (let i = 0; i < 7; i++) closes.push(100 + (i + 1) * step);
+      const n = closes.length;
+      const vols = flatVolume(n);
+      vols[n - 1] = 5000;
+      return candlesFrom(closes, { volume: vols });
+    }
+    const below = moveBy(0.7);
+    const above = moveBy(0.73);
+    expect(singularitySignal(below, below.close.length - 1)).toBe(0);
+    expect(singularitySignal(above, above.close.length - 1)).toBe(1);
+  });
+
+  // ── Liquidity Exhaustion Reversal (R118) ────────────────────────────
+  it("exhaustionSignal: big up-move on declining volume fades short (-1)", () => {
+    const closes = spikeUpCloses(); // +14% over 7d
+    const n = closes.length;
+    const c = candlesFrom(closes, { volume: decliningVolume(n, 1000) });
+    expect(exhaustionSignal(c, n - 1)).toBe(-1);
+  });
+
+  it("exhaustionSignal: big down-move on declining volume fades long (+1)", () => {
+    const closes = spikeDownCloses();
+    const n = closes.length;
+    const c = candlesFrom(closes, { volume: decliningVolume(n, 1000) });
+    expect(exhaustionSignal(c, n - 1)).toBe(1);
+  });
+
+  it("exhaustionSignal: big move on RISING volume does not fire", () => {
+    const closes = spikeUpCloses();
+    const n = closes.length;
+    const rising = [];
+    for (let i = 0; i < n; i++) rising.push(1000 * Math.pow(1.08, i));
+    const c = candlesFrom(closes, { volume: rising });
+    expect(exhaustionSignal(c, n - 1)).toBe(0);
+  });
+
+  it("exhaustionSignal: |R7| just below 10% does not fire, just above does (strict >)", () => {
+    // R7 ≈ +9.75% (below) vs ≈ +10.1% (above); volume declining in both.
+    function moveBy(step) {
+      const closes = noisyThenQuietCloses();
+      for (let i = 0; i < 7; i++) closes.push(100 + (i + 1) * step);
+      const n = closes.length;
+      return candlesFrom(closes, { volume: decliningVolume(n, 1000) });
+    }
+    const below = moveBy(1.4);
+    const above = moveBy(1.45);
+    expect(exhaustionSignal(below, below.close.length - 1)).toBe(0);
+    expect(exhaustionSignal(above, above.close.length - 1)).toBe(-1);
+  });
+
+  // ── MFIN #3 core + double-counting ──────────────────────────────────
+  it("mfin3Fires: squeeze + volume contraction fires without any breakout leg", () => {
+    const closes = compressThenRiseCloses();
+    const n = closes.length;
+    const c = candlesFrom(closes, { volume: decliningVolume(n, 1000) });
+    expect(mfin3Fires(c, n - 1)).toBe(true);
+  });
+
+  it("mfin3Fires and qlcFires agree on the shared core: MFIN #3 fires whenever QLC's first two legs hold", () => {
+    // Falling prices: MFIN #3 core fires (compression + vacuum) but QLC
+    // does not (no upward breakout) — the interaction has no direction
+    // of its own, which is why it is covered by R116, not separately
+    // numbered. This pins the documented relationship, not a trade.
+    const closes = compressThenFallCloses();
+    const n = closes.length;
+    const c = candlesFrom(closes, { volume: decliningVolume(n, 1000) });
+    expect(mfin3Fires(c, n - 1)).toBe(true);
+    expect(qlcFires(c, n - 1)).toBe(false);
+  });
+
+  it("QLC and Singularity volume legs are disjoint by construction", () => {
+    // One volume series cannot be both contracting (<0.8x prior 7d) and
+    // spiking (>2x 20d mean) on the same bar in a way that satisfies
+    // both rules: declining volume fails the spike leg, so a QLC
+    // firing cannot also be a Singularity firing on the same bar.
+    const closes = compressThenRiseCloses();
+    const n = closes.length;
+    const c = candlesFrom(closes, { volume: decliningVolume(n, 1000) });
+    expect(qlcFires(c, n - 1)).toBe(true);
+    expect(singularitySignal(c, n - 1)).toBe(0);
+  });
+});
+
+// Phase 4 — Failed-strategy blocklist (for the coordinator to merge into tests.js).
+// Place after the Phase 3 describe block. Uses the ambient describe/it/expect
+// harness (custom expect — no `.not`). The loader is a singleton, so every
+// test that mutates its map snapshots and restores it; nothing here writes
+// to strategies/custom/ or touches the running server.
+
+describe("Phase 4 — Failed-Strategy Blocklist", () => {
+  const fs = require("fs");
+  const os = require("os");
+  const path = require("path");
+  const loader = require("./strategies/loader.js");
+  const registry = require("./strategies/failed-strategy-registry.js");
+  const failedStrategies = require("./strategies/failed-strategies.json");
+
+  function saveStrategies() {
+    return new Map(loader.strategies);
+  }
+
+  function restoreStrategies(saved) {
+    loader.strategies.clear();
+    for (const [id, strategy] of saved) loader.strategies.set(id, strategy);
+  }
+
+  function risingCandles(n) {
+    const out = [];
+    for (let i = 0; i < n; i++) out.push({ close: 100 + i, high: 101 + i, low: 99 + i });
+    return out;
+  }
+
+  // A renamed copy of the failed trend family: new id, new name, same
+  // parameter signature and indicator fingerprint as validated-trend.js.
+  function renamedTrendModule() {
+    return {
+      info: {
+        name: "Momentum Master 3000",
+        description: "SMA crossover with RSI confirm and regime filter and ATR stops",
+        version: "1.0.0",
+        parameters: {
+          fastPeriod: { type: "number", default: 10 },
+          slowPeriod: { type: "number", default: 30 },
+          rsiPeriod: { type: "number", default: 14 },
+          rsiConfirm: { type: "boolean", default: true },
+          allowedRegimes: { type: "array", default: ["BULL", "BEAR"] },
+          atrPeriod: { type: "number", default: 14 },
+          stopAtrMult: { type: "number", default: 1 },
+          takeProfitMult: { type: "number", default: 2 },
+          maxHoldBars: { type: "number", default: 24 },
+          riskPct: { type: "number", default: 0.01 },
+        },
+      },
+      execute: async () => ({ signal: "HOLD", confidence: 0, size: 0 }),
+    };
+  }
+
+  // ── Registry coverage ────────────────────────────────────────────────
+
+  it("registry contains all 16 Engine 9 families plus the lab-derived ones", () => {
+    expect(failedStrategies.families.length).toBe(18);
+    expect(failedStrategies.families.filter((f) => f.engine9).length).toBe(16);
+    const ids = failedStrategies.families.map((f) => f.id);
+    expect(ids.includes("trend-4h-btc-eth")).toBe(true);
+    expect(ids.includes("funding-carry")).toBe(true);
+    expect(ids.includes("cross-dex-arb")).toBe(true);
+    expect(ids.includes("market-making")).toBe(true);
+    expect(ids.includes("momentum-rotation")).toBe(true);
+    expect(ids.includes("cointegration-pairs")).toBe(true);
+    expect(ids.includes("vol-breakout-regime-timing")).toBe(true);
+    expect(ids.includes("coinbase-premium")).toBe(true);
+    expect(ids.includes("taker-flow")).toBe(true);
+    expect(ids.includes("fomc-drift")).toBe(true);
+    expect(ids.includes("calendar-effects")).toBe(true);
+    expect(ids.includes("exchange-flow")).toBe(true);
+    expect(ids.includes("youtube-dual-thrust")).toBe(true);
+    expect(ids.includes("meme-rotation")).toBe(true);
+    expect(ids.includes("prediction-markets")).toBe(true);
+    expect(ids.includes("options-skew")).toBe(true);
+    expect(failedStrategies.families.every((f) => f.status === "BLOCKED")).toBe(true);
+    expect(failedStrategies.families.every((f) => f.fingerprint && f.match)).toBe(true);
+  });
+
+  it("registry contains all 115 lab failures, numbered 1-115 exactly once, 0 passes", () => {
+    expect(failedStrategies.labFailures.length).toBe(115);
+    expect(failedStrategies.totals.labFailures).toBe(115);
+    expect(failedStrategies.totals.labPasses).toBe(0);
+    const nums = failedStrategies.labFailures.map((t) => t.test).sort((a, b) => a - b);
+    for (let i = 1; i <= 115; i++) expect(nums[i - 1]).toBe(i);
+    const familyIds = new Set(failedStrategies.families.map((f) => f.id));
+    expect(failedStrategies.labFailures.every((t) => familyIds.has(t.family))).toBe(true);
+    expect(failedStrategies.labFailures.every((t) => t.variant && t.source)).toBe(true);
+  });
+
+  it("every family cites real lab tests, and every lab test is cited by a family", () => {
+    const real = new Set(failedStrategies.labFailures.map((t) => t.test));
+    const cited = new Set();
+    for (const family of failedStrategies.families) {
+      for (const test of family.labTests) {
+        expect(real.has(test)).toBe(true);
+        cited.add(test);
+      }
+    }
+    for (const test of real) expect(cited.has(test)).toBe(true);
+  });
+
+  // ── Fingerprint matching (no false positives, no rename escape) ──────
+
+  it("bare SMA crossover and bare RSI do NOT match any blocked family", () => {
+    const sma = require("./strategies/core/sma-crossover.js");
+    const rsi = require("./strategies/core/rsi-strategy.js");
+    expect(registry.checkStrategy(sma, "sma-crossover", null)).toBe(null);
+    expect(registry.checkStrategy(rsi, "rsi-strategy", null)).toBe(null);
+    expect(registry.isBlockedId("sma-crossover")).toBe(false);
+    expect(registry.isBlockedId("rsi-strategy")).toBe(false);
+  });
+
+  it("fingerprint match fires on indicator tokens alone, with no blocked id or params", () => {
+    const mod = {
+      info: { name: "Plain Jane", description: "A plain trend strategy", version: "1.0.0", parameters: {} },
+      execute: async function smaRsiRegimeAtr() {
+        // sma rsi regime atr crossover
+        return { signal: "HOLD", confidence: 0, size: 0 };
+      },
+    };
+    const match = registry.checkStrategy(mod, "plain-jane", null);
+    expect(match).toBeDefined();
+    expect(match.familyId).toBe("trend-4h-btc-eth");
+    expect(registry.isBlockedId("validated-trend")).toBe(true);
+  });
+
+  it("fingerprint match fires on the parameter signature alone (deep rename)", () => {
+    const match = registry.checkStrategy(renamedTrendModule(), "momentum-master-3000", null);
+    expect(match).toBeDefined();
+    expect(match.familyId).toBe("trend-4h-btc-eth");
+    expect(match.reason.includes("parameter signature")).toBe(true);
+  });
+
+  // ── Loader enforcement ───────────────────────────────────────────────
+
+  it("loader refuses validated-trend from core/ but still loads rsi and sma", async () => {
+    const saved = saveStrategies();
+    try {
+      await loader.loadStrategiesFromDirectory(loader.corePath, "core");
+      expect(loader.getStrategy("validated-trend")).toBe(null);
+      expect(loader.getStrategy("rsi-strategy")).toBeDefined();
+      expect(loader.getStrategy("sma-crossover")).toBeDefined();
+    } finally {
+      restoreStrategies(saved);
+    }
+  });
+
+  it("loader rejects a renamed reintroduction from a directory (same file, different name)", async () => {
+    const saved = saveStrategies();
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "blocklist-rename-"));
+    try {
+      const src = fs.readFileSync("./strategies/core/validated-trend.js", "utf8");
+      fs.writeFileSync(path.join(tmp, "totally-new-alpha.js"), src);
+      await loader.loadStrategiesFromDirectory(tmp, "custom");
+      expect(loader.getStrategy("totally-new-alpha")).toBe(null);
+    } finally {
+      restoreStrategies(saved);
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("loader rejects a deep rename (name and description scrubbed, logic kept)", async () => {
+    const saved = saveStrategies();
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "blocklist-deep-"));
+    try {
+      const src = fs
+        .readFileSync("./strategies/core/validated-trend.js", "utf8")
+        .replace(/Validated Trend/g, "Quantum Alpha X")
+        .replace(/VALIDATED TREND/g, "QUANTUM ALPHA X");
+      fs.writeFileSync(path.join(tmp, "quantum-alpha-x.js"), src);
+      await loader.loadStrategiesFromDirectory(tmp, "custom");
+      expect(loader.getStrategy("quantum-alpha-x")).toBe(null);
+    } finally {
+      restoreStrategies(saved);
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("loader still loads a legitimate novel strategy", async () => {
+    const saved = saveStrategies();
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "blocklist-novel-"));
+    try {
+      fs.writeFileSync(
+        path.join(tmp, "bollinger-squeeze.js"),
+        "module.exports = { info: { name: 'Bollinger Squeeze', " +
+          "description: 'Bollinger band squeeze breakout on daily bars', version: '1.0.0' }, " +
+          "async execute() { return { signal: 'HOLD', confidence: 0, size: 0 }; } };",
+      );
+      await loader.loadStrategiesFromDirectory(tmp, "custom");
+      expect(loader.getStrategy("bollinger-squeeze")).toBeDefined();
+    } finally {
+      restoreStrategies(saved);
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("addCustomStrategy rejects blocked content and writes no file", async () => {
+    const saved = saveStrategies();
+    try {
+      const added = await loader.addCustomStrategy("momentum-master-3000", renamedTrendModule());
+      expect(added).toBe(false);
+      expect(loader.getStrategy("momentum-master-3000")).toBe(null);
+      expect(fs.existsSync("./strategies/custom/momentum-master-3000.js")).toBe(false);
+    } finally {
+      restoreStrategies(saved);
+    }
+  });
+
+  it("executeStrategy refuses a blocked id even if forced into the map", async () => {
+    const saved = saveStrategies();
+    try {
+      const vt = require("./strategies/core/validated-trend.js");
+      loader.strategies.set("forced-vt", {
+        ...vt,
+        id: "forced-vt",
+        type: "custom",
+        filePath: "forced",
+        loadedAt: new Date(),
+      });
+      let threw = null;
+      try {
+        await loader.executeStrategy("forced-vt", risingCandles(40));
+      } catch (e) {
+        threw = e;
+      }
+      expect(threw).toBeDefined();
+      expect(threw.message.includes("BLOCKED")).toBe(true);
+      expect(threw.message.includes("trend-4h-btc-eth")).toBe(true);
+    } finally {
+      restoreStrategies(saved);
+    }
+  });
+
+  it("executeStrategy still runs a legitimate loaded strategy", async () => {
+    const saved = saveStrategies();
+    try {
+      await loader.loadStrategiesFromDirectory(loader.corePath, "core");
+      const result = await loader.executeStrategy("rsi-strategy", risingCandles(40));
+      expect(result.signal).toBe("SELL");
+      expect(typeof result.confidence).toBe("number");
+    } finally {
+      restoreStrategies(saved);
+    }
+  });
+
+  // ── Provenance + non-loader code ─────────────────────────────────────
+
+  it("validated-trend verdict is BLOCKED with reasoning, matching the trend family", () => {
+    const verdict = registry.getProvenance("validated-trend");
+    expect(verdict).toBeDefined();
+    expect(verdict.verdict).toBe("BLOCKED");
+    expect(verdict.matchedFamily).toBe("trend-4h-btc-eth");
+    expect(Array.isArray(verdict.reasoning)).toBe(true);
+    expect(verdict.reasoning.length).toBeGreaterThan(0);
+    expect(failedStrategies.provenance["validated-trend"].verdict).toBe("BLOCKED");
+    // The other core strategies are explicitly NOT blocked, with reasons.
+    expect(registry.getProvenance("rsi-strategy").verdict).toBe("NOT_BLOCKED");
+    expect(registry.getProvenance("sma-crossover").verdict).toBe("NOT_BLOCKED");
+  });
+
+  it("cross-DEX arb is recorded as blocked non-loader code, outside loader enforcement", () => {
+    const entries = registry.getNonLoaderCode();
+    expect(entries.length).toBe(1);
+    expect(entries[0].id).toBe("cross-dex-arb");
+    expect(entries[0].status).toBe("BLOCKED");
+    expect(entries[0].files.includes("cross-dex-arb-scanner.js")).toBe(true);
+    expect(entries[0].files.includes("arb-risk-engine.js")).toBe(true);
+    expect(entries[0].files.includes("services/ArbitrageEngine.js")).toBe(true);
+    expect(entries[0].enforcement.includes("NOT covered by the strategy loader")).toBe(true);
+  });
+});
+
+// ── Phase 5 test snippet (merge into tests.js) ─────────────────────────
+// Standalone describe block for the Super Signal Intelligence Engine
+// (Phase 5, audit §8.5). Written to be pasted into tests.js as-is: it uses
+// the suite's own describe/it/expect (expect has NO .not) and requires its
+// modules inside the block, like the Phase 3 and Phase 6 blocks. Do NOT
+// edit tests.js to add these — the coordinator merges this file.
+
+describe("Phase 5 — Super Signal Intelligence Engine", () => {
+  const fs = require("fs");
+  const path = require("path");
+  const { SuperSignalService, CATEGORIES, DEFAULT_THRESHOLDS } = require("./services/SuperSignalService.js");
+  const Calibration = require("./services/SignalCalibration.js");
+
+  // Synthetic candles: closes + a fixed 0.2% high/low spread per bar.
+  function candlesFrom(closes, opts) {
+    opts = opts || {};
+    const spread = opts.spread != null ? opts.spread : 0.002;
+    const out = { open: [], high: [], low: [], close: closes.slice(), timestamp: [] };
+    for (let i = 0; i < closes.length; i++) {
+      const c = closes[i];
+      out.open.push(c);
+      out.high.push(c * (1 + spread));
+      out.low.push(c * (1 - spread));
+      out.timestamp.push(1700000000000 + i * 3600000);
+    }
+    if (opts.volume) out.volume = opts.volume.slice();
+    return out;
+  }
+  const risingCloses = () => { const c = []; for (let i = 0; i < 40; i++) c.push(100 + i * 0.8); return c; };
+
+  function det(id, name, category, direction, confidence) {
+    return { id, name, asset: "BTC", category, direction, magnitude: 1, confidence, timestamp: 1700000000000, provenance: "trade-arena:matrix:" + id, horizon: "24h", reliability: 1 };
+  }
+
+  // A fresh matrix with the given firing detectors (registry/counts omitted
+  // where the service does not read them).
+  function matrixWith(detectors, regime) {
+    return { status: "fresh", regime: regime || "BULL", regimeConfidence: 0.7, detectors: detectors || [], counts: { total: 28, firing: (detectors || []).length } };
+  }
+
+  // Monte Carlo-shaped simulation: base scenario only (the SSIE reads
+  // upsideProb / downsideProb / terminalReturn.std / percentiles).
+  function simWith(upside, downside, std, p5, p95) {
+    return {
+      kind: "monte-carlo-simulation",
+      scenarios: { base: { upsideProb: upside, downsideProb: downside, terminalReturn: { std: std == null ? 0.08 : std, percentiles: { p5: p5 == null ? -0.10 : p5, p50: 0.02, p95: p95 == null ? 0.16 : p95 } } } },
+    };
+  }
+
+  // 180 rising 4h candles — enough for the real matrix + real Monte Carlo.
+  function mcCandles() {
+    const closes = [60000];
+    let seed = 99;
+    const next = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+    for (let i = 1; i < 180; i++) closes.push(closes[i - 1] * Math.exp(0.0005 + 0.012 * (next() * 2 - 1)));
+    return {
+      close: closes,
+      high: closes.map((c) => c * 1.005),
+      low: closes.map((c) => c * 0.995),
+      timestamp: closes.map((_, i) => 1700000000000 + i * 14400000),
+    };
+  }
+
+  function fullSnapshot(overrides) {
+    const base = {
+      spot: { status: "fresh", value: { price: 60000 }, source: "coingecko-cache", fetchedAt: 1700000000000 },
+      funding: { status: "fresh", value: { rate: 0.002, per: "8h" }, source: "okx", fetchedAt: 1700000000000 },
+      openInterest: { status: "fresh", value: { oiUsd: 1000000000, oi: 16000 }, source: "okx", fetchedAt: 1700000000000 },
+      orderbook: {
+        status: "fresh",
+        value: {
+          mid: 60000, spreadBps: 3.3, bestBid: 59990, bestAsk: 60010,
+          bids: [[59990, 10], [59980, 1]], asks: [[60010, 1], [60020, 1]],
+        },
+        source: "binance-us", fetchedAt: 1700000000000,
+      },
+      liquidations: { status: "fresh", value: { count: 12, totalUsd: 500000, longUsd: 400000, shortUsd: 100000 }, source: "okx", fetchedAt: 1700000000000 },
+    };
+    return { ...base, ...(overrides || {}) };
+  }
+
+  // ── Starting weights + configurability ───────────────────────────────
+
+  it("starting weights match the brief's 8-category table and sum to 1", () => {
+    const svc = new SuperSignalService();
+    const w = svc.getStartingWeights();
+    expect(w.priceMomentum).toBe(0.15);
+    expect(w.liquidityOrderFlow).toBe(0.20);
+    expect(w.derivativesLeverage).toBe(0.15);
+    expect(w.volatilityPhysics).toBe(0.10);
+    expect(w.whaleOnChain).toBe(0.10);
+    expect(w.sentimentNews).toBe(0.10);
+    expect(w.macroCrossMarket).toBe(0.10);
+    expect(w.simulationForecasts).toBe(0.10);
+    const sum = Object.values(w).reduce((a, b) => a + b, 0);
+    expect(sum).toBeCloseTo(1, 9);
+    expect(CATEGORIES.length).toBe(8);
+    expect(DEFAULT_THRESHOLDS.longScore).toBe(0.60);
+  });
+
+  it("weights are configurable via constructor options; unknown ids are ignored, negative weights throw", () => {
+    const svc = new SuperSignalService({ weights: { priceMomentum: 0.5, liquidityOrderFlow: 0.5, noSuchCategory: 99 } });
+    expect(svc.getStartingWeights().priceMomentum).toBe(0.5);
+    expect(svc.getStartingWeights().liquidityOrderFlow).toBe(0.5);
+    expect(svc.getStartingWeights().noSuchCategory).toBeUndefined();
+    expect(svc.getStartingWeights().derivativesLeverage).toBe(0.15);
+    expect(() => new SuperSignalService({ weights: { priceMomentum: -1 } })).toThrow("non-negative");
+    expect(new SuperSignalService({ thresholds: { longScore: 0.5 } }).thresholds.longScore).toBe(0.5);
+  });
+
+  // ── Unavailable categories ───────────────────────────────────────────
+
+  it("categories with no feed are weight 0, listed as unavailable with a reason — never faked", () => {
+    const svc = new SuperSignalService();
+    const r = svc.assess({ symbol: "BTC", matrix: matrixWith([]), simulation: simWith(0.5, 0.5, 0.08, -0.1, 0.16) });
+    const byId = {};
+    r.categories.forEach((c) => { byId[c.id] = c; });
+    ["whaleOnChain", "sentimentNews", "macroCrossMarket"].forEach((id) => {
+      expect(byId[id].available).toBe(false);
+      expect(byId[id].effectiveWeight).toBe(0);
+      expect(byId[id].score).toEqual({ bullish: 0, bearish: 0, neutral: 1 });
+      expect(typeof byId[id].reason).toBe("string");
+      expect(byId[id].reason.includes("no ")).toBe(true);
+    });
+    expect(r.unavailable.map((u) => u.id)).toEqual(["whaleOnChain", "sentimentNews", "macroCrossMarket"]);
+    // Effective weights renormalise over the 5 available categories and sum to 1.
+    const effSum = Object.values(r.effectiveWeights).reduce((a, b) => a + b, 0);
+    expect(effSum).toBeCloseTo(1, 9);
+    expect(r.effectiveWeights.priceMomentum).toBeCloseTo(0.15 / 0.70, 9);
+    expect(r.effectiveWeights.liquidityOrderFlow).toBeCloseTo(0.20 / 0.70, 9);
+    expect(r.effectiveWeights.simulationForecasts).toBeCloseTo(0.10 / 0.70, 9);
+  });
+
+  it("a missing simulation makes simulation/forecasts unavailable (weight 0, listed) instead of failing the assessment", () => {
+    const svc = new SuperSignalService();
+    const r = svc.assess({ symbol: "BTC", matrix: matrixWith([det("higher_highs", "Higher Highs", "Price structure", "LONG", 0.8)]), simulation: null });
+    const simCat = r.categories.find((c) => c.id === "simulationForecasts");
+    expect(simCat.available).toBe(false);
+    expect(simCat.effectiveWeight).toBe(0);
+    expect(r.unavailable.map((u) => u.id).includes("simulationForecasts")).toBe(true);
+    expect(r.inputs.simulationSupplied).toBe(false);
+    expect(r.expectedNetReturn.value).toBe(null);
+    expect(r.forecastUncertainty.value).toBe(null);
+    expect(r.assessment).toBe("HOLD");
+  });
+
+  // ── Category scoring ─────────────────────────────────────────────────
+
+  it("matrix detectors score their category by direction x confidence; silence is neutral, one detector cannot reach 1.0", () => {
+    const svc = new SuperSignalService();
+    const bull = svc.assess({
+      symbol: "BTC",
+      matrix: matrixWith([
+        det("higher_highs", "Higher Highs", "Price structure", "LONG", 0.9),
+        det("rsi_bullish", "RSI Bullish", "Momentum", "LONG", 0.9),
+      ]),
+      simulation: null,
+    });
+    const pm = bull.categories.find((c) => c.id === "priceMomentum");
+    // Two 0.9-confidence LONG detectors: bull = 1.8/2.8, neutral = 1/2.8.
+    expect(pm.score.bullish).toBeCloseTo(1.8 / 2.8, 9);
+    expect(pm.score.bearish).toBe(0);
+    expect(pm.score.neutral).toBeCloseTo(1 / 2.8, 9);
+    // A single detector: shrinkage prior caps it below 1.0.
+    const one = svc.assess({ symbol: "BTC", matrix: matrixWith([det("higher_highs", "Higher Highs", "Price structure", "LONG", 0.9)]), simulation: null });
+    expect(one.categories.find((c) => c.id === "priceMomentum").score.bullish).toBeLessThan(1);
+    expect(one.categories.find((c) => c.id === "priceMomentum").score.bullish).toBeCloseTo(0.9 / 1.9, 9);
+    // No detectors anywhere: every available category is neutral.
+    const quiet = svc.assess({ symbol: "BTC", matrix: matrixWith([]), simulation: null });
+    quiet.categories.filter((c) => c.available).forEach((c) => {
+      expect(c.score).toEqual({ bullish: 0, bearish: 0, neutral: 1 });
+    });
+  });
+
+  it("simulation category reads Monte Carlo upside/downside; the agent vote blends 50/50 and is ignored without a simulation", () => {
+    const svc = new SuperSignalService();
+    const base = svc.assess({ symbol: "BTC", matrix: matrixWith([]), simulation: simWith(0.8, 0.2, 0.08, -0.1, 0.16) });
+    const simCat = base.categories.find((c) => c.id === "simulationForecasts");
+    expect(simCat.score.bullish).toBeCloseTo(0.8, 9);
+    expect(simCat.score.bearish).toBeCloseTo(0.2, 9);
+    expect(simCat.source).toBe("monte-carlo");
+    // A LONG vote at conviction 0.6 blends with the 0.8/0.2 sim: bull (0.8+0.6)/2.
+    const voted = svc.assess({ symbol: "BTC", matrix: matrixWith([]), simulation: simWith(0.8, 0.2, 0.08, -0.1, 0.16), agentVote: { direction: "LONG", conviction: 0.6 } });
+    const vCat = voted.categories.find((c) => c.id === "simulationForecasts");
+    expect(vCat.score.bullish).toBeCloseTo(0.7, 9);
+    expect(vCat.score.bearish).toBeCloseTo(0.1, 9);
+    expect(vCat.source).toBe("monte-carlo + agent-vote");
+    expect(voted.inputs.agentVoteSupplied).toBe(true);
+    // A vote with no simulation does not resurrect the category.
+    const voteOnly = svc.assess({ symbol: "BTC", matrix: matrixWith([]), simulation: null, agentVote: { direction: "LONG", conviction: 0.9 } });
+    expect(voteOnly.categories.find((c) => c.id === "simulationForecasts").available).toBe(false);
+    expect(() => svc.assess({ symbol: "BTC", matrix: matrixWith([]), simulation: simWith(0.5, 0.5, 0.08, -0.1, 0.16), agentVote: { direction: "UP", conviction: 0.5 } })).toThrow("LONG, SHORT or HOLD");
+    expect(() => svc.assess({ symbol: "BTC", matrix: matrixWith([]), simulation: simWith(0.5, 0.5, 0.08, -0.1, 0.16), agentVote: { direction: "LONG", conviction: 1.5 } })).toThrow("[0, 1]");
+  });
+
+  // ── Fail-closed inputs ───────────────────────────────────────────────
+
+  it("assess throws on a non-fresh matrix and on a missing symbol — never a guessed assessment", () => {
+    const svc = new SuperSignalService();
+    expect(() => svc.assess({ symbol: "BTC", matrix: { status: "unavailable", detectors: [] } })).toThrow("unavailable");
+    expect(() => svc.assess({ symbol: "BTC", matrix: null })).toThrow("unavailable");
+    expect(() => svc.assess({ symbol: "", matrix: matrixWith([]) })).toThrow("symbol is required");
+  });
+
+  // ── Assessment thresholds ────────────────────────────────────────────
+
+  it("assessment thresholds: broad bullish agreement -> LONG, broad bearish -> SHORT, mixed -> HOLD, silence -> NO-TRADE", () => {
+    const svc = new SuperSignalService();
+    const bullDets = [
+      det("higher_highs", "Higher Highs", "Price structure", "LONG", 0.9),
+      det("rsi_bullish", "RSI Bullish", "Momentum", "LONG", 0.9),
+      det("macd_bullish", "MACD Bullish", "Momentum", "LONG", 0.9),
+      det("orderbook_imbalance", "Orderbook Imbalance", "Liquidity", "LONG", 0.9),
+      det("volume_spike", "Volume Spike", "Order flow", "LONG", 0.9),
+      det("oi_collapse", "OI Collapse", "Derivatives", "LONG", 0.9),
+      det("atr_contraction", "ATR Contraction", "Volatility", "LONG", 0.9),
+    ];
+    const longR = svc.assess({ symbol: "BTC", matrix: matrixWith(bullDets), simulation: simWith(0.9, 0.1, 0.08, -0.1, 0.16), agentVote: { direction: "LONG", conviction: 0.9 } });
+    expect(longR.assessment).toBe("LONG");
+    expect(longR.scores.bullish).toBeGreaterThanOrEqual(0.60);
+    const shortDets = bullDets.map((d) => ({ ...d, direction: d.direction === "LONG" ? "SHORT" : d.direction }));
+    const shortR = svc.assess({ symbol: "BTC", matrix: matrixWith(shortDets), simulation: simWith(0.1, 0.9, 0.08, -0.1, 0.16), agentVote: { direction: "SHORT", conviction: 0.9 } });
+    expect(shortR.assessment).toBe("SHORT");
+    expect(shortR.scores.bearish).toBeGreaterThanOrEqual(0.60);
+    // Mixed: bulls in price/momentum, bears in derivatives — neither side reaches 0.60.
+    const mixed = svc.assess({
+      symbol: "BTC",
+      matrix: matrixWith([
+        det("higher_highs", "Higher Highs", "Price structure", "LONG", 0.8),
+        det("rsi_bullish", "RSI Bullish", "Momentum", "LONG", 0.7),
+        det("funding_extreme", "Funding Extreme", "Derivatives", "SHORT", 0.9),
+        det("liquidation_cluster_long", "Long Liquidation Cluster", "Derivatives", "SHORT", 0.8),
+      ]),
+      simulation: simWith(0.5, 0.5, 0.08, -0.1, 0.16),
+    });
+    expect(mixed.assessment).toBe("HOLD");
+    // Silence everywhere: NO-TRADE, not a HOLD on nothing.
+    const quiet = svc.assess({ symbol: "BTC", matrix: matrixWith([]), simulation: null });
+    expect(quiet.assessment).toBe("NO-TRADE");
+    expect(quiet.scores).toEqual({ bullish: 0, bearish: 0, neutral: 1, note: quiet.scores.note });
+  });
+
+  // ── Scores vs probabilities ──────────────────────────────────────────
+
+  it("scores and probabilities are distinct fields: uncalibrated is flagged, calibrated comes from a fit", () => {
+    const svc = new SuperSignalService();
+    const r = svc.assess({ symbol: "BTC", matrix: matrixWith([det("higher_highs", "Higher Highs", "Price structure", "LONG", 0.8)]), simulation: simWith(0.6, 0.4, 0.08, -0.1, 0.16) });
+    expect(r.probabilities.calibrated).toBe(false);
+    expect(r.probabilities.method).toBe("uncalibrated-identity");
+    expect(r.probabilities.long).toBe(r.scores.bullish);
+    expect(r.probabilities.short).toBe(r.scores.bearish);
+    expect(r.probabilities.hold).toBe(r.scores.neutral);
+    expect(r.calibration.calibrated).toBe(false);
+    // Fit on synthetic labelled data (seeded, non-separable so the fit stays sane).
+    let seed = 7;
+    const next = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+    const longSamples = [];
+    for (let i = 0; i < 60; i++) {
+      const s = 0.2 + (0.6 * i) / 59;
+      longSamples.push({ score: s, outcome: next() < s ? 1 : 0 });
+    }
+    svc.fitCalibration(longSamples, null, "logistic");
+    expect(svc.getCalibrationStatus().calibrated).toBe(true);
+    const r2 = svc.assess({ symbol: "BTC", matrix: matrixWith([det("higher_highs", "Higher Highs", "Price structure", "LONG", 0.8)]), simulation: simWith(0.6, 0.4, 0.08, -0.1, 0.16) });
+    expect(r2.probabilities.calibrated).toBe(true);
+    expect(r2.probabilities.method.includes("logistic")).toBe(true);
+    expect(r2.probabilities.long + r2.probabilities.short + r2.probabilities.hold).toBeCloseTo(1, 9);
+    expect(r2.probabilities.long).toBeGreaterThanOrEqual(0);
+    expect(r2.probabilities.long).toBeLessThanOrEqual(1);
+    // Scores are unchanged by calibration — only the probabilities move.
+    expect(r2.scores.bullish).toBe(r.scores.bullish);
+  });
+
+  // ── Calibration module ───────────────────────────────────────────────
+
+  it("logistic fit is monotone and beats the base rate; isotonic steps are non-decreasing", () => {
+    let seed = 11;
+    const next = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+    const samples = [];
+    for (let i = 0; i < 100; i++) {
+      const s = i / 99;
+      samples.push({ score: s, outcome: next() < s ? 1 : 0 });
+    }
+    const log = Calibration.fitLogistic(samples);
+    expect(log.method).toBe("logistic");
+    expect(log.n).toBe(100);
+    expect(log.fitted).toBe(true);
+    expect(Calibration.predict(log, 0.9)).toBeGreaterThan(Calibration.predict(log, 0.1));
+    expect(log.logLoss).toBeLessThan(0.6931); // better than the coin-flip base rate
+    const iso = Calibration.fitIsotonic(samples);
+    expect(iso.method).toBe("isotonic");
+    expect(iso.points.length).toBeGreaterThan(1);
+    for (let i = 1; i < iso.points.length; i++) {
+      expect(iso.points[i].prob).toBeGreaterThanOrEqual(iso.points[i - 1].prob);
+    }
+    expect(Calibration.predict(iso, 0.9)).toBeGreaterThanOrEqual(Calibration.predict(iso, 0.1));
+  });
+
+  it("calibration fit throws on too few samples and on single-class samples — nothing is fitted", () => {
+    expect(() => Calibration.fitLogistic([{ score: 0.5, outcome: 1 }])).toThrow("at least 10");
+    expect(() => Calibration.fitIsotonic(Array.from({ length: 12 }, (_, i) => ({ score: i / 11, outcome: 1 })))).toThrow("both outcomes");
+    expect(() => Calibration.predict({ fitted: false }, 0.5)).toThrow("unfitted");
+    const svc = new SuperSignalService();
+    expect(() => svc.fitCalibration([{ score: 0.5, outcome: 1 }], null)).toThrow("at least 10");
+    expect(svc.getCalibrationStatus().calibrated).toBe(false);
+    expect(() => svc.fitCalibration(null, null, "weird")).toThrow("logistic or isotonic");
+  });
+
+  // ── Expected net return + uncertainty ────────────────────────────────
+
+  it("expected net return is a flagged heuristic (lean x MC spread), never a measured expectancy", () => {
+    const svc = new SuperSignalService();
+    const r = svc.assess({ symbol: "BTC", matrix: matrixWith([det("higher_highs", "Higher Highs", "Price structure", "LONG", 0.8)]), simulation: simWith(0.7, 0.3, 0.10, -0.12, 0.18) });
+    expect(r.expectedNetReturn.validated).toBe(false);
+    expect(r.expectedNetReturn.method).toBe("score-heuristic");
+    expect(r.expectedNetReturn.scale).toBe(0.10);
+    expect(r.expectedNetReturn.value).toBeCloseTo((r.scores.bullish - r.scores.bearish) * 0.10, 9);
+    expect(r.expectedNetReturn.note.includes("Not a measured expectancy")).toBe(true);
+    expect(r.forecastUncertainty.value).toBeCloseTo(0.30, 9); // p95 - p5
+    expect(r.forecastUncertainty.monteCarloSpread).toBeCloseTo(0.30, 9);
+    expect(typeof r.forecastUncertainty.categoryDisagreement.bullishStd).toBe("number");
+  });
+
+  // ── Adaptive weighting ───────────────────────────────────────────────
+
+  it("adaptive weighting is dormant with no history and moves only after >= 20 labelled outcomes", () => {
+    const svc = new SuperSignalService();
+    expect(svc.getAdaptation().dormant).toBe(true);
+    expect(svc.getAdaptation().perCategory.priceMomentum.factor).toBe(1);
+    // Only priceMomentum leans LONG in this assessment; the rest are neutral.
+    const assessment = svc.assess({ symbol: "BTC", matrix: matrixWith([det("higher_highs", "Higher Highs", "Price structure", "LONG", 0.8)]), simulation: null });
+    for (let i = 0; i < 19; i++) svc.recordOutcome(assessment, "LONG");
+    expect(svc.getAdaptation().dormant).toBe(true);
+    expect(svc.getAdaptation().perCategory.priceMomentum.factor).toBe(1);
+    svc.recordOutcome(assessment, "LONG"); // 20th labelled outcome
+    const adapt = svc.getAdaptation();
+    expect(adapt.dormant).toBe(false);
+    expect(adapt.perCategory.priceMomentum.hitRate).toBe(1);
+    expect(adapt.perCategory.priceMomentum.factor).toBeCloseTo(1.5, 9); // 0.5 + 1.0
+    expect(adapt.perCategory.liquidityOrderFlow.factor).toBe(1); // neutral: never scored
+    // The adapted weight actually rises in the next assessment. (No
+    // simulation here, so 4 categories are available: raw total after the
+    // 1.5x factor is 0.225 + 0.20 + 0.15 + 0.10 = 0.675.)
+    const after = svc.assess({ symbol: "BTC", matrix: matrixWith([det("higher_highs", "Higher Highs", "Price structure", "LONG", 0.8)]), simulation: null });
+    expect(after.effectiveWeights.priceMomentum).toBeGreaterThan(assessment.effectiveWeights.priceMomentum);
+    expect(after.effectiveWeights.priceMomentum).toBeCloseTo(0.225 / 0.675, 9);
+    expect(() => svc.recordOutcome(assessment, "FLAT")).toThrow("LONG or SHORT");
+    expect(() => svc.recordOutcome(null, "LONG")).toThrow("assess() result");
+  });
+
+  // ── Evidence ─────────────────────────────────────────────────────────
+
+  it("supporting/conflicting evidence splits on the assessed direction; HOLD lists directional detectors as the conflict", () => {
+    const svc = new SuperSignalService();
+    const bullDets = [
+      det("higher_highs", "Higher Highs", "Price structure", "LONG", 0.9),
+      det("rsi_bullish", "RSI Bullish", "Momentum", "LONG", 0.9),
+      det("macd_bullish", "MACD Bullish", "Momentum", "LONG", 0.9),
+      det("orderbook_imbalance", "Orderbook Imbalance", "Liquidity", "LONG", 0.9),
+      det("volume_spike", "Volume Spike", "Order flow", "LONG", 0.9),
+      det("oi_collapse", "OI Collapse", "Derivatives", "LONG", 0.9),
+      det("atr_contraction", "ATR Contraction", "Volatility", "LONG", 0.9),
+      det("funding_extreme", "Funding Extreme", "Derivatives", "SHORT", 0.9),
+    ];
+    const longR = svc.assess({ symbol: "BTC", matrix: matrixWith(bullDets), simulation: simWith(0.9, 0.1, 0.08, -0.1, 0.16) });
+    expect(longR.assessment).toBe("LONG");
+    expect(longR.supportingEvidence.map((e) => e.id).includes("higher_highs")).toBe(true);
+    expect(longR.conflictingEvidence.map((e) => e.id)).toEqual(["funding_extreme"]);
+    expect(longR.supportingEvidence[0].provenance).toBe("trade-arena:matrix:higher_highs");
+    const holdR = svc.assess({
+      symbol: "BTC",
+      matrix: matrixWith([
+        det("higher_highs", "Higher Highs", "Price structure", "LONG", 0.8),
+        det("funding_extreme", "Funding Extreme", "Derivatives", "SHORT", 0.9),
+        det("bollinger_squeeze", "Bollinger Squeeze", "Volatility", "NEUTRAL", 0.5),
+      ]),
+      simulation: simWith(0.5, 0.5, 0.08, -0.1, 0.16),
+    });
+    expect(holdR.assessment).toBe("HOLD");
+    // The neutral Bollinger squeeze AND the perfectly balanced (0.5/0.5)
+    // Monte Carlo both support holding; the directional detectors conflict.
+    expect(holdR.supportingEvidence.map((e) => e.id)).toEqual(["bollinger_squeeze", "monte-carlo-base"]);
+    expect(holdR.conflictingEvidence.map((e) => e.id).includes("higher_highs")).toBe(true);
+    expect(holdR.conflictingEvidence.map((e) => e.id).includes("funding_extreme")).toBe(true);
+  });
+
+  // ── HTTP endpoint ────────────────────────────────────────────────────
+
+  it("GET /api/market/ssie/:symbol returns 200 end-to-end through the real matrix + Monte Carlo + SSIE", async () => {
+    const app = require("./server.js");
+    const origRegime = app.regimeService;
+    const origFeed = app.dataFeedService;
+    const origSsie = app.ssieService;
+    const srv = app.listen(0);
+    await new Promise((resolve) => srv.once("listening", resolve));
+    const base = "http://127.0.0.1:" + srv.address().port;
+    try {
+      const fakeRegime = { getCandles: async () => ({ candles: mcCandles(), source: "fake", degraded: false }) };
+      const fakeFeed = {
+        requireFresh: () => ({ ok: true, detail: "spot fresh" }),
+        getSnapshot: async () => fullSnapshot(),
+      };
+      app.setRegimeService(fakeRegime);
+      app.setDataFeedService(fakeFeed);
+      app.setSuperSignalService(new SuperSignalService());
+      const r = await fetch(base + "/api/market/ssie/BTC");
+      expect(r.status).toBe(200);
+      const body = await r.json();
+      expect(body.success).toBe(true);
+      const s = body.ssie;
+      expect(s.kind).toBe("super-signal");
+      expect(s.symbol).toBe("BTC");
+      expect(["LONG", "SHORT", "HOLD", "NO-TRADE"].includes(s.assessment)).toBe(true);
+      expect(s.scores.bullish + s.scores.bearish + s.scores.neutral).toBeCloseTo(1, 9);
+      expect(s.probabilities.calibrated).toBe(false);
+      expect(s.probabilities.method).toBe("uncalibrated-identity");
+      expect(s.expectedNetReturn.validated).toBe(false);
+      expect(s.unavailable.map((u) => u.id).includes("whaleOnChain")).toBe(true);
+      expect(s.unavailable.map((u) => u.id).includes("sentimentNews")).toBe(true);
+      expect(s.unavailable.map((u) => u.id).includes("macroCrossMarket")).toBe(true);
+      expect(s.adaptation.dormant).toBe(true);
+      expect(s.disclaimer.includes("Advisory only")).toBe(true);
+      // Agent vote accepted as a query param and recorded in the output.
+      const rv = await fetch(base + "/api/market/ssie/BTC?vote=LONG&conviction=0.9");
+      expect(rv.status).toBe(200);
+      const voted = await rv.json();
+      expect(voted.ssie.inputs.agentVoteSupplied).toBe(true);
+      expect(voted.ssie.inputs.agentVote).toEqual({ direction: "LONG", conviction: 0.9 });
+      // Bad vote -> 400, never a 503 or an assessment.
+      const rb = await fetch(base + "/api/market/ssie/BTC?vote=UP&conviction=0.5");
+      expect(rb.status).toBe(400);
+      const rb2 = await fetch(base + "/api/market/ssie/BTC?vote=LONG&conviction=2");
+      expect(rb2.status).toBe(400);
+    } finally {
+      app.setRegimeService(origRegime);
+      app.setDataFeedService(origFeed);
+      app.setSuperSignalService(origSsie);
+      await new Promise((resolve) => srv.close(resolve));
+    }
+  });
+
+  it("GET /api/market/ssie/:symbol 503s on stale feed, unsourceable candles and a non-fresh matrix — never a guessed assessment", async () => {
+    const app = require("./server.js");
+    const origRegime = app.regimeService;
+    const origFeed = app.dataFeedService;
+    const origMatrix = app.forceMatrix;
+    const origSsie = app.ssieService;
+    const srv = app.listen(0);
+    await new Promise((resolve) => srv.once("listening", resolve));
+    const base = "http://127.0.0.1:" + srv.address().port;
+    try {
+      const fakeRegime = { getCandles: async () => ({ candles: mcCandles(), source: "fake", degraded: false }) };
+      const fakeFeed = {
+        requireFresh: () => ({ ok: true, detail: "spot fresh" }),
+        getSnapshot: async () => fullSnapshot(),
+      };
+      app.setRegimeService(fakeRegime);
+      app.setDataFeedService(fakeFeed);
+      app.setSuperSignalService(new SuperSignalService());
+      // Stale feed -> 503.
+      app.setDataFeedService({ requireFresh: () => ({ ok: false, detail: "spot stale" }) });
+      let r = await fetch(base + "/api/market/ssie/BTC");
+      expect(r.status).toBe(503);
+      expect((await r.json()).error).toBe("SSIE_UNAVAILABLE");
+      // Unsourceable candles -> 503.
+      app.setDataFeedService(fakeFeed);
+      app.setRegimeService({ getCandles: async () => { throw new Error("coingecko down"); } });
+      r = await fetch(base + "/api/market/ssie/BTC");
+      expect(r.status).toBe(503);
+      expect((await r.json()).error).toBe("SSIE_UNAVAILABLE");
+      // Non-fresh matrix -> 503.
+      app.setRegimeService(fakeRegime);
+      app.setForceMatrix({ evaluate: () => ({ status: "unavailable", detectors: [] }) });
+      r = await fetch(base + "/api/market/ssie/BTC");
+      expect(r.status).toBe(503);
+      expect((await r.json()).error).toBe("SSIE_UNAVAILABLE");
+    } finally {
+      app.setRegimeService(origRegime);
+      app.setDataFeedService(origFeed);
+      app.setForceMatrix(origMatrix);
+      app.setSuperSignalService(origSsie);
+      await new Promise((resolve) => srv.close(resolve));
+    }
+  });
+
+  it("a failed Monte Carlo degrades the simulation category to unavailable instead of 503ing the SSIE", async () => {
+    const app = require("./server.js");
+    const origRegime = app.regimeService;
+    const origFeed = app.dataFeedService;
+    const origMc = app.monteCarloService;
+    const origSsie = app.ssieService;
+    const srv = app.listen(0);
+    await new Promise((resolve) => srv.once("listening", resolve));
+    const base = "http://127.0.0.1:" + srv.address().port;
+    try {
+      app.setRegimeService({ getCandles: async () => ({ candles: mcCandles(), source: "fake", degraded: false }) });
+      app.setDataFeedService({
+        requireFresh: () => ({ ok: true, detail: "spot fresh" }),
+        getSnapshot: async () => fullSnapshot(),
+      });
+      app.setMonteCarloService({ simulateFromCandles: () => { throw new Error("sim failed"); } });
+      app.setSuperSignalService(new SuperSignalService());
+      const r = await fetch(base + "/api/market/ssie/BTC");
+      expect(r.status).toBe(200);
+      const body = await r.json();
+      expect(body.success).toBe(true);
+      const simCat = body.ssie.categories.find((c) => c.id === "simulationForecasts");
+      expect(simCat.available).toBe(false);
+      expect(body.ssie.unavailable.map((u) => u.id).includes("simulationForecasts")).toBe(true);
+      expect(body.ssie.inputs.simulationSupplied).toBe(false);
+    } finally {
+      app.setRegimeService(origRegime);
+      app.setDataFeedService(origFeed);
+      app.setMonteCarloService(origMc);
+      app.setSuperSignalService(origSsie);
+      await new Promise((resolve) => srv.close(resolve));
+    }
+  });
+
+  // ── UI hooks ─────────────────────────────────────────────────────────
+
+  it("index.html shows the Super Signal panel with the uncalibrated + heuristic labels, fetched when the panel opens", () => {
+    const html = fs.readFileSync(path.join(__dirname, "index.html"), "utf8");
+    expect(html).toContain("/api/market/ssie/");
+    expect(html).toContain("renderSuperSignal");
+    expect(html).toContain("Super Signal");
+    expect(html).toContain("UNCALIBRATED");
+    expect(html).toContain("NOT validated");
+    expect(html).toContain("Advisory only");
+    expect(html).toContain("renderForceMatrix(); renderMonteCarlo(); renderSuperSignal(); renderEvolution();");
+    const server = fs.readFileSync(path.join(__dirname, "server.js"), "utf8");
+    expect(server).toContain("setSuperSignalService");
+    expect(server).toContain("SSIE_UNAVAILABLE");
+    expect(server).toContain("/api/market/ssie/:symbol");
+  });
+});
+
+/**
+ * PHASE 5 — MULTI-AI ARENA TEST SNIPPET (for the coordinator to merge into tests.js)
+ * -----------------------------------------------------------------------------------
+ * Merge instructions: paste this whole describe block into tests.js (after the
+ * Phase 3 describe is a natural home). It uses only the harness's own
+ * describe/it/expect — `expect` has NO `.not`. No test here touches the live
+ * network: every provider call goes through an injected fake fetch, and the
+ * Groq key used is a dummy string. Nothing in this snippet calls a trade
+ * endpoint or touches the running server.
+ *
+ * Covers:
+ *   1. Common forecast interface shape for every provider.
+ *   2. Unconfigured provider returns `not_configured` and NO forecast (never faked).
+ *   3. Snapshot builder produces a timestamped snapshot with a stable hash
+ *      (same inputs -> same hash; different price -> different hash).
+ *   4. Harness scoring is correct on synthetic resolved forecasts (hit rate + Brier).
+ *   5. Groq provider works against a fake fetch (no live API in tests).
+ *   6. There is deliberately NO ensemble/combine function.
+ */
+describe("Phase 5 — Multi-AI Arena (providers, snapshot, measurement harness)", () => {
+  const AIClient = require("./services/AIProviderClient.js");
+  const { buildMarketSnapshot } = require("./services/MarketSnapshot.js");
+  const { MarketForceMatrix } = require("./services/MarketForceMatrix.js");
+  const { MonteCarloService } = require("./services/MonteCarloService.js");
+
+  const FAKE_FORECAST_JSON = '{"direction":"LONG","confidence":0.65,' +
+    '"reasoning":"test reasoning","uncertainty":"test uncertainty","contradictions":"test contradictions"}';
+
+  // Fake fetch per provider API style. Records the URL so tests can prove
+  // each provider was called at its own endpoint (and Groq at the proxy URL).
+  function fakeFetchFactory(calls) {
+    return async (url, opts) => {
+      calls.push({ url: String(url), body: opts && opts.body ? JSON.parse(opts.body) : null });
+      if (String(url).includes("api.groq.com")) {
+        return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: FAKE_FORECAST_JSON } }] }) };
+      }
+      if (String(url).includes("api.openai.com") || String(url).includes("api.x.ai")) {
+        return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: FAKE_FORECAST_JSON } }] }) };
+      }
+      if (String(url).includes("api.anthropic.com")) {
+        return { ok: true, status: 200, json: async () => ({ content: [{ type: "text", text: FAKE_FORECAST_JSON }] }) };
+      }
+      return { ok: false, status: 404, json: async () => ({ error: { message: "not found" } }) };
+    };
+  }
+
+  // Synthetic candles: 720 hourly bars rising steadily (BULL regime).
+  function syntheticCandles() {
+    const close = [], high = [], low = [], open = [], timestamp = [];
+    for (let i = 0; i < 720; i++) {
+      const c = 60000 + i * 8;
+      close.push(c); high.push(c * 1.002); low.push(c * 0.998); open.push(c);
+      timestamp.push(1700000000000 + i * 3600000);
+    }
+    return { open, high, low, close, timestamp, source: "synthetic" };
+  }
+
+  async function syntheticSnapshot() {
+    return buildMarketSnapshot({
+      symbol: "BTC",
+      candles: syntheticCandles(),
+      forceMatrix: new MarketForceMatrix(),
+      monteCarloService: new MonteCarloService(),
+      now: 1700000000000 + 719 * 3600000,
+    });
+  }
+
+  // Save/restore env around tests that mutate keys, so no other suite sees it.
+  function withEnv(vars, fn) {
+    const saved = {};
+    for (const k of Object.keys(vars)) { saved[k] = process.env[k]; }
+    for (const k of Object.keys(vars)) {
+      if (vars[k] === undefined) delete process.env[k];
+      else process.env[k] = vars[k];
+    }
+    let out;
+    try { out = fn(); } catch (e) { restoreEnv(saved); throw e; }
+    if (out && typeof out.then === "function") {
+      return out.then(
+        (v) => { restoreEnv(saved); return v; },
+        (e) => { restoreEnv(saved); throw e; }
+      );
+    }
+    restoreEnv(saved);
+    return out;
+  }
+  function restoreEnv(saved) {
+    for (const k of Object.keys(saved)) {
+      if (saved[k] === undefined) delete process.env[k];
+      else process.env[k] = saved[k];
+    }
+  }
+
+  // ── 1. Common forecast interface shape, every provider ────────────────
+
+  it("every provider returns the common forecast shape via a fake fetch", async () => {
+    await withEnv({ GROQ_API_KEY: "test-key", OPENAI_API_KEY: "test-key", ANTHROPIC_API_KEY: "test-key", XAI_API_KEY: "test-key" }, async () => {
+      const snapshot = await syntheticSnapshot();
+      const calls = [];
+      for (const name of ["groq", "openai", "anthropic", "xai"]) {
+        const result = await AIClient.forecast({ provider: name, snapshot, fetchImpl: fakeFetchFactory(calls) });
+        expect(result.status).toBe("ok");
+        expect(result.provider).toBe(name);
+        expect(typeof result.model).toBe("string");
+        expect(result.direction).toBe("LONG");
+        expect(result.confidence).toBe(0.65);
+        expect(result.reasoning).toBe("test reasoning");
+        expect(result.uncertainty).toBe("test uncertainty");
+        expect(result.contradictions).toBe("test contradictions");
+        expect(typeof result.timestamp).toBe("string");
+        expect(result.snapshotHash).toBe(snapshot.snapshotHash);
+        expect(result.snapshotTimestamp).toBe(snapshot.timestamp);
+        expect(result.horizonHours).toBe(4);
+      }
+    });
+  });
+
+  it("each provider calls its own endpoint (Groq via the proxy translation URL)", async () => {
+    await withEnv({ GROQ_API_KEY: "k", OPENAI_API_KEY: "k", ANTHROPIC_API_KEY: "k", XAI_API_KEY: "k" }, async () => {
+      const snapshot = await syntheticSnapshot();
+      const calls = [];
+      const fake = fakeFetchFactory(calls);
+      await AIClient.forecast({ provider: "groq", snapshot, fetchImpl: fake });
+      await AIClient.forecast({ provider: "openai", snapshot, fetchImpl: fake });
+      await AIClient.forecast({ provider: "anthropic", snapshot, fetchImpl: fake });
+      await AIClient.forecast({ provider: "xai", snapshot, fetchImpl: fake });
+      expect(calls.length).toBe(4);
+      expect(calls[0].url).toBe("https://api.groq.com/openai/v1/chat/completions");
+      expect(calls[0].body.model).toBe("openai/gpt-oss-120b");
+      expect(calls[1].url).toBe("https://api.openai.com/v1/chat/completions");
+      expect(calls[2].url).toBe("https://api.anthropic.com/v1/messages");
+      expect(calls[3].url).toBe("https://api.x.ai/v1/chat/completions");
+    });
+  });
+
+  it("listProviders reports status per provider without calling anything", () => {
+    const statuses = AIClient.listProviders();
+    expect(statuses.length).toBe(4);
+    const names = statuses.map((s) => s.provider);
+    expect(names).toEqual(["groq", "openai", "anthropic", "xai"]);
+    for (const s of statuses) {
+      expect(typeof s.model).toBe("string");
+      expect(typeof s.envVar).toBe("string");
+      expect(s.status === "configured" || s.status === "not_configured").toBe(true);
+    }
+  });
+
+  // ── 2. Unconfigured provider: not_configured, never a fake forecast ────
+
+  it("unconfigured provider returns not_configured and no forecast", async () => {
+    await withEnv({ OPENAI_API_KEY: undefined, ANTHROPIC_API_KEY: undefined, XAI_API_KEY: undefined }, async () => {
+      const snapshot = await syntheticSnapshot();
+      const calls = [];
+      for (const name of ["openai", "anthropic", "xai"]) {
+        const result = await AIClient.forecast({ provider: name, snapshot, fetchImpl: fakeFetchFactory(calls) });
+        expect(result.status).toBe("not_configured");
+        expect(result.forecast).toBe(null);
+        expect(result.direction).toBe(undefined);
+        expect(result.confidence).toBe(undefined);
+        expect(result.error).toContain("not set");
+      }
+      expect(calls.length).toBe(0); // no HTTP call was even attempted
+    });
+  });
+
+  it("unknown provider is rejected, not silently mapped to Groq", async () => {
+    const snapshot = await syntheticSnapshot();
+    const result = await AIClient.forecast({ provider: "deepseek", snapshot, fetchImpl: fakeFetchFactory([]) });
+    expect(result.status).toBe("unknown_provider");
+    expect(result.forecast).toBe(null);
+  });
+
+  it("a forecast without a snapshot hash is refused (forecasts must be comparable)", async () => {
+    await withEnv({ GROQ_API_KEY: "k" }, async () => {
+      const result = await AIClient.forecast({ provider: "groq", snapshot: { symbol: "BTC" }, fetchImpl: fakeFetchFactory([]) });
+      expect(result.status).toBe("invalid_snapshot");
+      expect(result.forecast).toBe(null);
+    });
+  });
+
+  // ── 3. Snapshot builder: timestamped, stable hash ──────────────────────
+
+  it("snapshot is timestamped and carries spot, regime, matrix and Monte Carlo", async () => {
+    const snapshot = await syntheticSnapshot();
+    expect(snapshot.symbol).toBe("BTC");
+    expect(snapshot.timestamp).toBe("2023-12-14T21:13:20.000Z");
+    expect(typeof snapshot.snapshotHash).toBe("string");
+    expect(snapshot.snapshotHash.length).toBe(64);
+    expect(snapshot.spot.price).toBe(65752);
+    expect(snapshot.spot.status).toBe("cached-candles");
+    expect(snapshot.regime.label).toBe("BULL");
+    expect(typeof snapshot.regime.confidence).toBe("number");
+    expect(snapshot.matrix.status).toBe("fresh");
+    expect(snapshot.matrix.counts.total).toBe(28);
+    expect(snapshot.monteCarlo).toBeTruthy();
+    expect(typeof snapshot.monteCarlo.upsideProb).toBe("number");
+    expect(snapshot.candles.count).toBe(720);
+  });
+
+  it("same inputs give the same hash; a different price gives a different hash", async () => {
+    const a = await syntheticSnapshot();
+    const b = await syntheticSnapshot();
+    expect(a.snapshotHash).toBe(b.snapshotHash);
+    const shifted = syntheticCandles();
+    shifted.close[719] = shifted.close[719] + 1; // one dollar different on the last bar
+    const c = await buildMarketSnapshot({
+      symbol: "BTC", candles: shifted,
+      forceMatrix: new MarketForceMatrix(), monteCarloService: new MonteCarloService(),
+      now: 1700000000000 + 719 * 3600000,
+    });
+    expect(c.snapshotHash === a.snapshotHash).toBe(false);
+  });
+
+  it("snapshot without optional services still builds (matrix/MC report unavailable, never invented)", async () => {
+    const snapshot = await buildMarketSnapshot({ symbol: "BTC", candles: syntheticCandles(), now: 1700000000000 + 719 * 3600000 });
+    expect(snapshot.regime.label).toBe("BULL");
+    expect(snapshot.matrix.status).toBe("unavailable");
+    expect(snapshot.monteCarlo).toBe(null);
+    expect(typeof snapshot.snapshotHash).toBe("string");
+  });
+
+  it("snapshot with too few candles reports regime unavailable instead of guessing", async () => {
+    const few = syntheticCandles();
+    for (const k of ["open", "high", "low", "close", "timestamp"]) few[k] = few[k].slice(0, 10);
+    const snapshot = await buildMarketSnapshot({ symbol: "BTC", candles: few, now: 1700000000000 + 9 * 3600000 });
+    expect(snapshot.regime.label).toBe(null);
+    expect(snapshot.regime.status).toBe("unavailable");
+  });
+
+  // ── 4. Harness scoring on synthetic resolved forecasts ─────────────────
+
+  it("resolveForecast: hit, P(up) and Brier are correct for LONG/SHORT/HOLD", () => {
+    const longWin = AIClient.resolveForecast({ direction: "LONG", confidence: 0.7 }, 60000, 61200);
+    expect(longWin.outcomeUp).toBe(true);
+    expect(longWin.hit).toBe(true);
+    expect(longWin.pUp).toBe(0.7);
+    expect(longWin.brier).toBeCloseTo(0.09, 10);
+    expect(longWin.movePct).toBeCloseTo(2, 10);
+
+    const shortWin = AIClient.resolveForecast({ direction: "SHORT", confidence: 0.8 }, 60000, 59400);
+    expect(shortWin.outcomeUp).toBe(false);
+    expect(shortWin.hit).toBe(true);
+    expect(shortWin.pUp).toBeCloseTo(0.2, 10);
+    expect(shortWin.brier).toBeCloseTo(0.04, 10);
+
+    const shortLoss = AIClient.resolveForecast({ direction: "SHORT", confidence: 0.8 }, 60000, 60600);
+    expect(shortLoss.hit).toBe(false);
+    expect(shortLoss.brier).toBeCloseTo(0.64, 10); // confident and wrong is punished
+
+    const hold = AIClient.resolveForecast({ direction: "HOLD", confidence: 0.5 }, 60000, 60600);
+    expect(hold.hit).toBe(null); // HOLD makes no directional claim
+    expect(hold.pUp).toBe(0.5);
+    expect(hold.brier).toBe(0.25);
+  });
+
+  it("scoreForecasts: hit rate counts directional calls only, Brier is the mean", () => {
+    const rows = [
+      AIClient.resolveForecast({ direction: "LONG", confidence: 0.7 }, 60000, 61200),  // hit, brier .09
+      AIClient.resolveForecast({ direction: "SHORT", confidence: 0.8 }, 60000, 59400), // hit, brier .04
+      AIClient.resolveForecast({ direction: "SHORT", confidence: 0.8 }, 60000, 60600), // miss, brier .64
+      AIClient.resolveForecast({ direction: "HOLD", confidence: 0.5 }, 60000, 60600),  // no claim, brier .25
+    ];
+    const score = AIClient.scoreForecasts(rows);
+    expect(score.n).toBe(4);
+    expect(score.nDirectional).toBe(3);
+    expect(score.nHold).toBe(1);
+    expect(score.hits).toBe(2);
+    expect(score.hitRate).toBeCloseTo(2 / 3, 10);
+    expect(score.brier).toBeCloseTo((0.09 + 0.04 + 0.64 + 0.25) / 4, 10);
+    expect(score.meanConfidenceDirectional).toBeCloseTo((0.7 + 0.8 + 0.8) / 3, 10);
+    // Mean directional confidence 0.7667 vs hit rate 0.6667 -> overconfident by 0.1.
+    expect(score.calibrationGap).toBeCloseTo(0.1, 10);
+  });
+
+  it("scoreForecasts with no directional calls has a null hit rate, not a fake 0 or 1", () => {
+    const score = AIClient.scoreForecasts([
+      AIClient.resolveForecast({ direction: "HOLD", confidence: 0.5 }, 60000, 60600),
+    ]);
+    expect(score.n).toBe(1);
+    expect(score.nDirectional).toBe(0);
+    expect(score.hitRate).toBe(null);
+    expect(score.calibrationGap).toBe(null);
+  });
+
+  it("parseForecastText rejects a non-JSON answer and a bad direction (invalid_response, never guessed)", () => {
+    expect(AIClient.parseForecastText("no json here at all").ok).toBe(false);
+    expect(AIClient.parseForecastText('{"direction":"MOON","confidence":0.9}').ok).toBe(false);
+    expect(AIClient.parseForecastText('{"direction":"LONG"}').ok).toBe(false);
+    const ok = AIClient.parseForecastText('Some prose {"direction":"short","confidence":0.6,"reasoning":"r"} trailing');
+    expect(ok.ok).toBe(true);
+    expect(ok.forecast.direction).toBe("SHORT");
+    expect(ok.forecast.confidence).toBe(0.6);
+  });
+
+  // ── 5. Groq provider against a fake fetch ──────────────────────────────
+
+  it("Groq provider works against a fake fetch and records the snapshot hash", async () => {
+    await withEnv({ GROQ_API_KEY: "test-key" }, async () => {
+      const snapshot = await syntheticSnapshot();
+      const calls = [];
+      const result = await AIClient.forecast({ provider: "groq", snapshot, fetchImpl: fakeFetchFactory(calls) });
+      expect(result.status).toBe("ok");
+      expect(result.model).toBe("openai/gpt-oss-120b");
+      expect(result.direction).toBe("LONG");
+      expect(result.snapshotHash).toBe(snapshot.snapshotHash);
+      expect(calls.length).toBe(1);
+      // The prompt sent is the snapshot serialisation, not a free-form ask.
+      expect(calls[0].body.messages[0].content).toContain(snapshot.snapshotHash.slice(0, 16));
+    });
+  });
+
+  it("Groq provider surfaces a provider error instead of a forecast", async () => {
+    await withEnv({ GROQ_API_KEY: "test-key" }, async () => {
+      const snapshot = await syntheticSnapshot();
+      const failingFetch = async () => ({ ok: false, status: 429, json: async () => ({ error: { message: "rate limited" } }) });
+      const result = await AIClient.forecast({ provider: "groq", snapshot, fetchImpl: failingFetch });
+      expect(result.status).toBe("provider_error");
+      expect(result.forecast).toBe(null);
+      expect(result.error).toContain("429");
+    });
+  });
+
+  // ── 6. No ensemble by design ───────────────────────────────────────────
+
+  it("there is no ensemble/combine function on the client (measurement only)", () => {
+    expect(AIClient.combineForecasts).toBe(undefined);
+    expect(AIClient.ensemble).toBe(undefined);
+    expect(AIClient.combine).toBe(undefined);
+    expect(AIClient.vote).toBe(undefined);
+    expect(typeof AIClient.forecast).toBe("function");
+    expect(typeof AIClient.forecastAll).toBe("function");
+    expect(typeof AIClient.resolveForecast).toBe("function");
+    expect(typeof AIClient.scoreForecasts).toBe("function");
+  });
+});
+
+
+// ══ Phase 9 — Slot Machine Integration (merged 2026-12-06) ═══════════
+// Worker A: bot-card probability display + market energy indicators.
+// Worker B: multi-model voting display, battle animation, market scan.
+// Worker C: evolution events feed, signal discovery, game achievements.
+// Honesty rules: displays only; nothing overrides a decision.
+// ── Phase 9A test snippet (merge into tests.js) ─────────────────────────
+// Standalone describe block for the Phase 9A bot-card probability display
+// and market energy indicators (services/SignalCardModel.js). Written to
+// be pasted into tests.js as-is: it uses the suite's own describe/it/expect
+// (expect has NO .not) and requires its module inside the block, like the
+// Phase 3, Phase 5 and Phase 6 blocks. Do NOT edit tests.js to add these —
+// the coordinator merges this file. No test touches the real wallet/mm CLI.
+
+describe("Phase 9A — Bot-card probability display & market energy indicators", () => {
+  const { buildSsieCardModel, ssieUnavailableModel, buildEnergyModel } =
+    require("./services/SignalCardModel.js");
+
+  // A realistic SSIE payload shape (GET /api/market/ssie/:symbol -> ssie),
+  // with the honesty flags as the server emits them cold: probabilities
+  // uncalibrated, expected return not validated.
+  function ssieFixture(overrides) {
+    const base = {
+      kind: "super-signal",
+      symbol: "BTC",
+      at: 1700000000000,
+      regime: "CHOP",
+      regimeConfidence: 0.62,
+      assessment: "HOLD",
+      assessmentReason: "neither side reaches its threshold",
+      scores: { bullish: 0.42, bearish: 0.31, neutral: 0.27 },
+      probabilities: {
+        long: 0.42, short: 0.31, hold: 0.27,
+        calibrated: false, method: "uncalibrated-identity",
+      },
+      expectedNetReturn: {
+        value: 0.012, validated: false, method: "score-heuristic",
+      },
+      unavailable: [
+        { id: "whaleOnChain", name: "Whale and on-chain", startingWeight: 0.1 },
+        { id: "sentimentNews", name: "Sentiment and news", startingWeight: 0.1 },
+        { id: "macroCrossMarket", name: "Macro and cross-market", startingWeight: 0.1 },
+      ],
+    };
+    return Object.assign(base, overrides || {});
+  }
+
+  // A realistic matrix payload shape (GET /api/market/matrix/:symbol ->
+  // matrix), fresh from candles with a snapshot whose live feeds are stale.
+  function matrixFixture(overrides) {
+    const det = (id, category, direction) => ({
+      id, name: id, asset: "BTC", category, direction, magnitude: 1,
+      confidence: 0.7, timestamp: 1700000000000,
+      provenance: "trade-arena:matrix:" + id, horizon: "24h", reliability: 1,
+    });
+    const base = {
+      symbol: "BTC",
+      at: 1700000000000,
+      status: "fresh",
+      regime: "CHOP",
+      regimeConfidence: 0.62,
+      inputs: {
+        candles: { count: 60, degraded: false, source: "coingecko" },
+        feeds: {
+          spot: "stale", funding: "unavailable", openInterest: "unavailable",
+          orderbook: "unavailable", liquidations: "unavailable",
+        },
+      },
+      detectors: [
+        det("rsi_bullish", "Momentum", "LONG"),
+        det("macd_bullish", "Momentum", "LONG"),
+        det("ma_trend_up", "Momentum", "LONG"),
+        det("rsi_overbought", "Momentum", "SHORT"),
+        det("bollinger_squeeze", "Volatility", "NEUTRAL"),
+      ],
+      registry: [],
+      counts: { total: 28, firing: 5, byCategory: { Momentum: 4, Volatility: 1 } },
+    };
+    return Object.assign(base, overrides || {});
+  }
+
+  // ── 1. SSIE display data mapping ─────────────────────────────────────
+
+  it("uncalibrated flag survives to the rendered model", () => {
+    const model = buildSsieCardModel(ssieFixture());
+    expect(model.state).toBe("ok");
+    expect(model.assessment).toBe("HOLD");
+    expect(model.regime).toBe("CHOP");
+    expect(model.regimeConfidence).toBe(0.62);
+    expect(model.probabilities.calibrated).toBe(false);
+    expect(model.probabilities.label).toBe("UNCALIBRATED");
+    expect(model.probabilities.text.includes("UNCALIBRATED")).toBe(true);
+    expect(model.display.includes("HOLD")).toBe(true);
+    expect(model.display.includes("CHOP")).toBe(true);
+  });
+
+  it("a calibrated payload is labelled calibrated, not uncalibrated", () => {
+    const model = buildSsieCardModel(ssieFixture({
+      probabilities: { long: 0.5, short: 0.2, hold: 0.3, calibrated: true, method: "logistic" },
+    }));
+    expect(model.probabilities.calibrated).toBe(true);
+    expect(model.probabilities.label).toBe("calibrated");
+    expect(model.probabilities.text.includes("UNCALIBRATED")).toBe(false);
+  });
+
+  it("unavailable endpoint produces the unavailable state, never a fabricated assessment", () => {
+    [null, undefined, {}, { scores: null }, { assessment: "LONG" }].forEach((bad) => {
+      const model = buildSsieCardModel(bad);
+      expect(model.state).toBe("unavailable");
+      expect(model.assessment).toBe(undefined);
+      // No assessment word may leak into the unavailable display text.
+      ["LONG", "SHORT", "HOLD", "NO-TRADE"].forEach((word) => {
+        expect(model.display.includes(word)).toBe(false);
+      });
+    });
+    const stale = ssieUnavailableModel("stale");
+    expect(stale.state).toBe("unavailable");
+    expect(stale.display).toBe("Super Signal unavailable — feeds stale");
+    expect(stale.display.includes("LONG")).toBe(false);
+    const http = ssieUnavailableModel("http", 503);
+    expect(http.display.includes("503")).toBe(true);
+    expect(http.display.includes("LONG")).toBe(false);
+    const net = ssieUnavailableModel("network");
+    expect(net.display.includes("fetch failed")).toBe(true);
+  });
+
+  // ── 2. Composite score is never rendered as a probability ────────────
+
+  it("scores are labelled scores and probabilities are labelled uncalibrated", () => {
+    const model = buildSsieCardModel(ssieFixture());
+    // The scores line must say "scores" and must never present a score
+    // as a probability — it says "(scores, not probabilities)".
+    expect(model.scores.text.includes("scores")).toBe(true);
+    expect(model.scores.text.includes("probability")).toBe(false);
+    // The probabilities line must carry the uncalibrated label, and the
+    // scores and probabilities must be separate fields, not one number
+    // doing both jobs.
+    expect(model.probabilities.text.includes("UNCALIBRATED")).toBe(true);
+    expect(model.scores.text === model.probabilities.text).toBe(false);
+    // The card display line is built from the scores, labelled as scores.
+    expect(model.display.includes("scores, not probabilities")).toBe(true);
+    expect(model.display.includes("probability")).toBe(false);
+    // The hover microcopy names the distinction explicitly.
+    expect(model.title.includes("not probabilities")).toBe(true);
+    expect(model.title.includes("UNCALIBRATED")).toBe(true);
+  });
+
+  it("expected return is labelled NOT validated, and omitted when null", () => {
+    const withValue = buildSsieCardModel(ssieFixture());
+    expect(withValue.expectedReturn).toBeDefined();
+    expect(withValue.expectedReturn.text.includes("NOT validated")).toBe(true);
+    expect(withValue.title.includes("NOT validated")).toBe(true);
+    // Null value means "not computable", not zero: the field is omitted.
+    const noSim = buildSsieCardModel(ssieFixture({
+      expectedNetReturn: { value: null, validated: false, method: "score-heuristic" },
+    }));
+    expect(noSim.expectedReturn).toBe(null);
+    expect(noSim.title.includes("not computable")).toBe(true);
+    expect(noSim.title.includes("0.00%")).toBe(false);
+  });
+
+  // ── 3. Energy indicators ─────────────────────────────────────────────
+
+  it("counts firing detectors by direction from a fixture matrix response", () => {
+    const model = buildEnergyModel(matrixFixture());
+    expect(model.state).toBe("ok");
+    expect(model.regime).toBe("CHOP");
+    expect(model.regimeConfidence).toBe(0.62);
+    expect(model.longCount).toBe(3);
+    expect(model.shortCount).toBe(1);
+    expect(model.neutralCount).toBe(1);
+    expect(model.totalFiring).toBe(5);
+    expect(model.display.includes("3 LONG / 1 SHORT / 1 neutral")).toBe(true);
+    // The hover microcopy names its source inputs.
+    expect(model.title.includes("3 detectors firing LONG")).toBe(true);
+    expect(model.title.includes("regime CHOP")).toBe(true);
+  });
+
+  it("volatility state comes from the firing volatility detectors only", () => {
+    const squeeze = buildEnergyModel(matrixFixture());
+    expect(squeeze.volState).toBe("Bollinger squeeze");
+    const expanding = buildEnergyModel(matrixFixture({
+      detectors: [
+        { id: "atr_expansion", name: "ATR Expansion", asset: "BTC", category: "Volatility", direction: "NEUTRAL", magnitude: 2.4, confidence: 0.7, timestamp: 1700000000000, provenance: "trade-arena:matrix:atr_expansion", horizon: "24h", reliability: 1 },
+        { id: "rsi_bullish", name: "RSI Bullish", asset: "BTC", category: "Momentum", direction: "LONG", magnitude: 1, confidence: 0.7, timestamp: 1700000000000, provenance: "trade-arena:matrix:rsi_bullish", horizon: "24h", reliability: 1 },
+      ],
+      counts: { total: 28, firing: 2, byCategory: { Volatility: 1, Momentum: 1 } },
+    }));
+    expect(expanding.volState).toBe("ATR expanding");
+    // No volatility detector firing: the state says so, it is not guessed.
+    const quiet = buildEnergyModel(matrixFixture({
+      detectors: [
+        { id: "rsi_bullish", name: "RSI Bullish", asset: "BTC", category: "Momentum", direction: "LONG", magnitude: 1, confidence: 0.7, timestamp: 1700000000000, provenance: "trade-arena:matrix:rsi_bullish", horizon: "24h", reliability: 1 },
+      ],
+      counts: { total: 28, firing: 1, byCategory: { Momentum: 1 } },
+    }));
+    expect(quiet.volState).toBe("no volatility signal");
+    expect(quiet.display.includes("no volatility signal")).toBe(true);
+  });
+
+  it("missing snapshot degrades to candle-only indicators, never invented feed data", () => {
+    // No snapshot at all: inputs.feeds absent.
+    const noSnapshot = buildEnergyModel(matrixFixture({ inputs: { candles: { count: 60, degraded: false, source: "coingecko" }, feeds: null } }));
+    expect(noSnapshot.state).toBe("ok");
+    expect(noSnapshot.longCount).toBe(3);
+    expect(noSnapshot.feedNote.includes("candle-only")).toBe(true);
+    expect(noSnapshot.title.includes("orderbook")).toBe(false);
+    expect(noSnapshot.title.includes("funding")).toBe(false);
+    // Snapshot present but every live feed stale/unavailable: still
+    // candle-only, counts still from the real detectors.
+    const staleFeeds = buildEnergyModel(matrixFixture());
+    expect(staleFeeds.feedNote.includes("candle-only")).toBe(true);
+    expect(staleFeeds.feedNote.includes("no live feed fresh")).toBe(true);
+    // A fresh orderbook feed is named when it really is fresh.
+    const withBook = buildEnergyModel(matrixFixture({
+      inputs: {
+        candles: { count: 60, degraded: false, source: "coingecko" },
+        feeds: { spot: "fresh", funding: "unavailable", openInterest: "unavailable", orderbook: "fresh", liquidations: "unavailable" },
+      },
+    }));
+    expect(withBook.feedNote.includes("orderbook")).toBe(true);
+    expect(withBook.feedNote.includes("candle-only")).toBe(false);
+  });
+
+  it("a missing or stale matrix degrades to unavailable, never invented indicators", () => {
+    [null, undefined, {}, { status: "unavailable", detectors: [] }].forEach((bad) => {
+      const model = buildEnergyModel(bad);
+      expect(model.state).toBe("unavailable");
+      expect(model.longCount).toBe(undefined);
+      expect(model.display.includes("unavailable")).toBe(true);
+    });
+    // A stale matrix with detectors attached must NOT be read: the
+    // detectors are not fresh, so no counts are produced.
+    const stale = buildEnergyModel(matrixFixture({ status: "unavailable" }));
+    expect(stale.state).toBe("unavailable");
+    expect(stale.longCount).toBe(undefined);
+  });
+});
+
+// Phase 9 Worker B — Multi-model voting display / AI battle / market scan
+// (SNIPPET — merge into tests.js).
+//
+// Tests the pure module services/Phase9VoteDisplay.js plus the index.html
+// wiring (spinBot starts the scan only when a real decision computation
+// begins and lands it on the real decision; callAI reveals votes in
+// order; the breakdown element exists and is not hidden in fleet view).
+// No test touches the real wallet or the mm CLI. No random source is
+// used anywhere in this work.
+
+describe("Phase 9 Worker B — Voting display, battle animation, market scan", () => {
+  const P9 = require("./services/Phase9VoteDisplay.js");
+  const fs = require("fs");
+
+  const FIXTURE_DECISION = {
+    token: "BTC",
+    method: "SPOT LONG",
+    reasoning: "3/4 voting agents agree",
+    ensemble: {
+      mom:  { vote: "LONG",  conviction: 0.72, reasoning: "strong 24h move" },
+      vol:  { vote: "LONG",  conviction: 0.7,  reasoning: "Trending" },
+      pol:  { vote: "SHORT", conviction: 0.61, reasoning: "one-sided filings" },
+      sen:  { vote: "LONG",  conviction: 0.8,  reasoning: "crowd bullish" },
+      risk: { vote: "HOLD",  conviction: 0.75, reasoning: "Risk parameters within limits" },
+    },
+  };
+
+  // ── 1. Vote breakdown renders exactly the fixture decision ───────────
+
+  it("renders all 5 agents with exactly the votes and convictions in the decision object", () => {
+    const b = P9.normalizeVoteBreakdown(FIXTURE_DECISION);
+    expect(b.rows.length).toBe(5);
+    expect(b.rows.map((r) => r.key)).toEqual(["mom", "vol", "pol", "sen", "risk"]);
+    expect(b.rows.map((r) => r.vote)).toEqual(["LONG", "LONG", "SHORT", "LONG", "HOLD"]);
+    expect(b.rows.map((r) => r.conviction)).toEqual([0.72, 0.7, 0.61, 0.8, 0.75]);
+    expect(b.rows.every((r) => r.hasVote)).toBe(true);
+    expect(b.consensus).toEqual({ direction: "LONG", agree: 3, voters: 4 });
+    expect(b.token).toBe("BTC");
+
+    const html = P9.renderVoteBreakdownHTML(FIXTURE_DECISION);
+    expect(html).toContain("MOM · LONG 72%");
+    expect(html).toContain("VOL · LONG 70%");
+    expect(html).toContain("POL · SHORT 61%");
+    expect(html).toContain("SEN · LONG 80%");
+    expect(html).toContain("RISK · HOLD 75%");
+    expect(html).toContain("Consensus LONG — 3/4 voting agents agree · BTC");
+  });
+
+  it("renders a decision with a missing agent as 'no vote', never a guessed vote", () => {
+    const missing = {
+      token: "ETH",
+      method: "HOLD",
+      ensemble: {
+        mom: { vote: "HOLD", conviction: 0.55, reasoning: "weak signal" },
+        vol: { vote: "HOLD", conviction: 0.55, reasoning: "Choppy" },
+        // pol absent entirely; sen has an unknown vote; risk absent
+        sen: { vote: "MOON", conviction: 0.9, reasoning: "not a direction" },
+      },
+    };
+    const b = P9.normalizeVoteBreakdown(missing);
+    const byKey = {};
+    b.rows.forEach((r) => { byKey[r.key] = r; });
+    expect(byKey.pol.vote).toBe("NO VOTE");
+    expect(byKey.pol.hasVote).toBe(false);
+    expect(byKey.pol.conviction).toBe(null);
+    expect(byKey.risk.vote).toBe("NO VOTE");
+    expect(byKey.risk.hasVote).toBe(false);
+    expect(byKey.sen.vote).toBe("NO VOTE"); // unknown direction is not a vote
+    expect(byKey.sen.hasVote).toBe(false);
+    expect(byKey.mom.vote).toBe("HOLD");
+    expect(b.consensus).toEqual({ direction: "HOLD", agree: 2, voters: 4 });
+
+    const html = P9.renderVoteBreakdownHTML(missing);
+    expect(html).toContain("POL · no vote");
+    expect(html).toContain("RISK · no vote");
+    expect(html).toContain("SEN · no vote");
+    expect(html.includes("MOON")).toBe(false);
+    // A null / empty decision renders five "no vote" chips, not a crash.
+    const empty = P9.renderVoteBreakdownHTML(null);
+    expect((empty.match(/no vote/g) || []).length).toBe(5);
+    expect(empty.includes("Consensus")).toBe(false);
+  });
+
+  it("shows no conviction percentage when the decision carries none", () => {
+    const noConv = {
+      method: "SPOT SHORT",
+      ensemble: {
+        mom: { vote: "SHORT" }, // conviction missing
+        vol: { vote: "SHORT", conviction: NaN },
+        pol: { vote: "HOLD", conviction: "high" },
+        sen: { vote: "SHORT", conviction: 0.66 },
+        risk: { vote: "HOLD", conviction: 0.75 },
+      },
+    };
+    const b = P9.normalizeVoteBreakdown(noConv);
+    expect(b.rows[0].conviction).toBe(null);
+    expect(b.rows[1].conviction).toBe(null);
+    expect(b.rows[2].conviction).toBe(null);
+    expect(b.rows[3].conviction).toBe(0.66);
+    const html = P9.renderVoteBreakdownHTML(noConv);
+    expect(html).toContain("MOM · SHORT</span>");
+    expect(html).toContain("SEN · SHORT 66%");
+    expect(html).toContain("Consensus SHORT — 3/4 voting agents agree");
+  });
+
+  it("escapes reasoning text instead of injecting it into the page", () => {
+    const evil = {
+      method: "HOLD",
+      ensemble: {
+        mom: { vote: "HOLD", conviction: 0.5, reasoning: '"><script>alert(1)</script>' },
+        vol: { vote: "HOLD", conviction: 0.5, reasoning: "" },
+        pol: { vote: "HOLD", conviction: 0.5, reasoning: "" },
+        sen: { vote: "HOLD", conviction: 0.5, reasoning: "" },
+        risk: { vote: "HOLD", conviction: 0.5, reasoning: "" },
+      },
+    };
+    const html = P9.renderVoteBreakdownHTML(evil);
+    expect(html.includes("<script>")).toBe(false);
+    expect(html.includes("&lt;script&gt;")).toBe(true);
+  });
+
+  it("risk is marked veto-only and never counts in the consensus tally", () => {
+    // Risk alone voting LONG must not make the consensus 4/4.
+    const d = {
+      method: "HOLD",
+      ensemble: {
+        mom: { vote: "HOLD", conviction: 0.5, reasoning: "" },
+        vol: { vote: "HOLD", conviction: 0.5, reasoning: "" },
+        pol: { vote: "HOLD", conviction: 0.5, reasoning: "" },
+        sen: { vote: "HOLD", conviction: 0.5, reasoning: "" },
+        risk: { vote: "LONG", conviction: 0.9, reasoning: "approving" },
+      },
+    };
+    const b = P9.normalizeVoteBreakdown(d);
+    expect(b.rows[4].vetoOnly).toBe(true);
+    expect(b.consensus).toEqual({ direction: "HOLD", agree: 4, voters: 4 });
+    expect(P9.renderVoteBreakdownHTML(d)).toContain("veto only, not in the tally");
+  });
+
+  // ── 2. Groq forecast record — labelled first read, nothing else ───────
+
+  it("labels the Groq forecast record as a first read (n=7) and shows nothing for unmeasured providers", () => {
+    const rec = P9.getForecastRecord("groq");
+    expect(rec.model).toBe("openai/gpt-oss-120b");
+    expect(rec.nDirectional).toBe(7);
+    expect(rec.hits).toBe(5);
+    expect(rec.hitRate).toBeCloseTo(5 / 7, 6);
+    expect(rec.brier).toBeCloseTo(0.238, 3);
+    expect(P9.getForecastRecord("openai")).toBe(null);
+    expect(P9.getForecastRecord("anthropic")).toBe(null);
+    expect(P9.getForecastRecord("xai")).toBe(null);
+    expect(P9.getForecastRecord("nope")).toBe(null);
+
+    const html = P9.renderVoteBreakdownHTML(FIXTURE_DECISION);
+    expect(html).toContain("Groq forecast record (first read, n=7)");
+    expect(html).toContain("5/7 directional hits (71.4%)");
+    expect(html).toContain("Brier 0.238");
+    expect(html).toContain("BTC 4h");
+    expect(html).toContain("not a verdict on agent skill");
+    expect(html.includes("OpenAI forecast record")).toBe(false);
+    expect(html.includes("Anthropic forecast record")).toBe(false);
+    expect(html.includes("xAI forecast record")).toBe(false);
+    // The record numbers match the Phase 5 measurement file exactly.
+    const measured = JSON.parse(fs.readFileSync(
+      "/home/hatch/workspace/quant-lab/ai-forecast-measurements/groq-btc-4h-2026-12-05.json", "utf8"));
+    expect(rec.hitRate).toBe(measured.score.hitRate);
+    expect(rec.brier).toBeCloseTo(measured.score.brier, 5);
+    expect(rec.nDirectional).toBe(measured.score.nDirectional);
+    expect(rec.hits).toBe(measured.score.hits);
+  });
+
+  // ── 3. Scan state machine ──────────────────────────────────────────────
+
+  it("scanning is active only between decision-start and decision-land; the reveal payload equals the decision payload", () => {
+    const st = P9.createDecisionScanState();
+    expect(st.state).toBe("idle");
+    expect(st.isScanning()).toBe(false);
+    expect(st.land(FIXTURE_DECISION)).toBe(null); // no scan in flight: no-op
+
+    expect(st.start()).toBe(true);
+    expect(st.state).toBe("scanning");
+    expect(st.isScanning()).toBe(true);
+    expect(st.start()).toBe(false); // second start is a no-op, stays scanning
+
+    const landed = st.land(FIXTURE_DECISION);
+    expect(landed).toBe(FIXTURE_DECISION); // same reference, no transformation
+    expect(st.isScanning()).toBe(false);
+    expect(st.state).toBe("landed");
+    expect(st.land(FIXTURE_DECISION)).toBe(null); // already landed: no-op
+
+    st.reset();
+    expect(st.state).toBe("idle");
+    expect(st.start()).toBe(true); // reusable for the next spin
+    expect(st.land(FIXTURE_DECISION)).toBe(FIXTURE_DECISION);
+  });
+
+  it("the consensus direction mapping matches the reel-3 verdict mapping", () => {
+    expect(P9.consensusDirection({ method: "SPOT LONG" })).toBe("LONG");
+    expect(P9.consensusDirection({ method: "PERP SHORT" })).toBe("SHORT");
+    expect(P9.consensusDirection({ method: "HOLD" })).toBe("HOLD");
+    expect(P9.consensusDirection({})).toBe(null);
+    expect(P9.consensusDirection(null)).toBe(null);
+  });
+
+  // ── 4. No randomness, no wallet, no trading action in this module ──────
+
+  it("the module has no random source, no wallet access and no trade path", () => {
+    const src = fs.readFileSync("./services/Phase9VoteDisplay.js", "utf8");
+    expect(src.includes("Math.random")).toBe(false);
+    expect(src.includes("child_process")).toBe(false);
+    expect(src.includes("execSync")).toBe(false);
+    expect(src.includes("fetch(")).toBe(false);
+    // The module has no requires at all: no I/O, no process access, no
+    // network, no trade path — it only formats the object it is handed.
+    expect(src.includes("require(")).toBe(false);
+    expect(src.includes("process.env")).toBe(false);
+  });
+
+  // ── 5. index.html wiring ───────────────────────────────────────────────
+
+  it("index.html wires the scan around the real decision and the battle reveal around the real votes", () => {
+    const html = fs.readFileSync("./index.html", "utf8");
+
+    // Module loaded before the app scripts that use it.
+    expect(html).toContain('<script src="services/Phase9VoteDisplay.js" defer></script>');
+
+    // Breakdown element exists in the bot card markup and is NOT hidden
+    // in fleet view (the fleet hide list must not name it).
+    expect(html).toContain('id="vbreak-${bot.id}"');
+    const fleetStart = html.indexOf(".fleet-view .m-strats,");
+    const fleetBlock = html.slice(fleetStart, fleetStart + 400);
+    expect(fleetBlock.includes("vote-breakdown")).toBe(false);
+
+    // spinBot: scan starts just before callAI, lands on the returned
+    // decision, and is stopped if callAI throws. No other start/stop.
+    const spinStart = html.indexOf("async function spinBot(id){");
+    expect(spinStart > 0).toBe(true);
+    const spinBody = html.slice(spinStart, spinStart + 4500);
+    expect(spinBody).toContain("startDecisionScan(id);");
+    expect(spinBody).toContain("decision=await callAI(market,bot.bet,id,bot);");
+    expect(spinBody).toContain("landDecisionScan(id, decision);");
+    expect(spinBody).toContain("catch(e){ stopDecisionScan(id); throw e; }");
+    expect(spinBody.indexOf("startDecisionScan(id);"))
+      .toBeLessThan(spinBody.indexOf("decision=await callAI("));
+    expect(spinBody.indexOf("decision=await callAI("))
+      .toBeLessThan(spinBody.indexOf("landDecisionScan(id, decision);"));
+
+    // callAI reveals votes in order from the real allResults object.
+    expect(html).toContain("revealVotesInOrder(botId, allResults);");
+    expect(html).toContain("function revealVotesInOrder(botId, ensemble){");
+    // The reveal still calls updateAgentCard per agent (vote text lands
+    // immediately); only the pulse highlight is staggered.
+    const revealStart = html.indexOf("function revealVotesInOrder(botId, ensemble){");
+    const revealBody = html.slice(revealStart, revealStart + 900);
+    expect(revealBody).toContain("updateAgentCard(botId,key,result);");
+    expect(revealBody).toContain("i*90");
+    expect(revealBody).toContain("p9-battle");
+
+    // Glue renders from the decision object handed to it, never from a
+    // re-derived or random source.
+    expect(html).toContain("el.innerHTML=P9.renderVoteBreakdownHTML(decision);");
+    expect(html).toContain("function renderVoteBreakdown(botId, decision){");
+    expect(html).toContain("function landDecisionScan(botId, decision){");
+    expect(html).toContain("const landed=st.land(decision);");
+  });
+
+  it("the battle/scan CSS is transform-only and reel 3 still lands on the real decision", () => {
+    const html = fs.readFileSync("./index.html", "utf8");
+    expect(html).toContain("@keyframes p9battle");
+    expect(html).toContain("@keyframes p9scan");
+    const battleStart = html.indexOf("@keyframes p9battle");
+    const battleBody = html.slice(battleStart, battleStart + 200);
+    expect(battleBody).toContain("scale(");
+    const scanStart = html.indexOf("@keyframes p9scan");
+    const scanBody = html.slice(scanStart, scanStart + 200);
+    expect(scanBody).toContain("translateX(");
+    // Shimmer sits above the thinking overlay, below the result overlay,
+    // and can never intercept clicks.
+    expect(html).toContain(".machine.p9-scanning::after");
+    expect(html).toContain("pointer-events:none");
+    // Reel 3 verdict mapping untouched: LONG/SHORT/HOLD from the decision.
+    expect(html).toContain("const vi=decision.method==='HOLD'?2:(decision.method.includes('SHORT')?1:0);");
+    expect(html).toContain("spinReel(`mt2-${id}`,vi+VERDICT_SYMBOLS.length,VERDICT_SYMBOLS.length*3,120,IH)");
+  });
+});
+
+// Phase 9 Worker C — Evolution events feed / signal discovery / game achievements
+// (SNIPPET — merge into tests.js).
+//
+// Tests the pure module services/Phase9GameLayer.js plus the LabResultsStore
+// gate totals (registry + quant-lab sources) and the index.html wiring
+// (learn-panel sections, feed/discovery/achievement glue, counter hooks).
+// No test touches the real wallet or the mm CLI. No random source is used
+// anywhere in this work. No test touches the paper trade ledger: the only
+// storage key the achievements module ever writes is
+// tradeArena.gameAchievements.v1 (asserted below with a fake storage).
+//
+// NOTE on the harness: tests.js `expect` has no `.not` — negations are
+// written as `expect(x.includes(y)).toBe(false)` / `expect(re.test(x)).toBe(false)`.
+
+describe("Phase 9 Worker C — Evolution events feed", () => {
+  const P9G = require("./services/Phase9GameLayer.js");
+  const EVO = require("./services/EvolutionService.js");
+  const LAB = require("./services/LabResultsStore.js");
+
+  // Hand-built fixture in the exact EvolutionService event shape (see
+  // services/EvolutionService.js processGeneration): generation, timestamp,
+  // leader/second/bottom, separation, selection, pips[], retirements[],
+  // labGate, coalesced, notes. Only these types may appear in the feed.
+  const FIXTURE_EVENTS = [
+    {
+      generation: 3,
+      timestamp: "2026-12-06T06:00:00.000Z",
+      leader: "mom",
+      second: "vol",
+      bottom: "pol",
+      separation: { leader: "mom", second: "vol", bottom: "pol", gap: 60, noiseBand: 50.6, label: "weak", windowMatchesPerAgent: 10 },
+      selection: {
+        replacedAgent: "sen", oldVersionId: "sen@v2", newVersionId: "sen@v3",
+        parentVersionId: "mom@v2", parentAgent: "mom",
+        mutation: [{ gene: "weight", from: 1, to: 0.96 }],
+        significance: "weak"
+      },
+      pips: [
+        { agent: "pol", action: "opened", generation: 3, windowWr: 0.2, windowMatches: 10,
+          trigger: { windowWr: 0.2, windowMatches: 10, threshold: 0.4, minMatches: 5 },
+          changes: [{ gene: "weight", from: 1, to: 0.4 }, { gene: "learnRate", from: 0.15, to: 0.2 }] },
+        { agent: "vol", action: "still-failing", generation: 3, windowWr: 0.3, windowMatches: 10, consecutiveFailures: 1 }
+      ],
+      retirements: [],
+      labGate: { gatedTests: 118, passes: 0 },
+      coalesced: false,
+      notes: []
+    },
+    {
+      generation: 4,
+      timestamp: "2026-12-06T06:30:00.000Z",
+      leader: "vol",
+      second: "mom",
+      bottom: "sen",
+      separation: { leader: "vol", second: "mom", bottom: "sen", gap: 20, noiseBand: 50.6, label: "noise", windowMatchesPerAgent: 10 },
+      selection: null,
+      pips: [
+        { agent: "pol", action: "recovered", generation: 4, windowWr: 0.5, windowMatches: 10 },
+        { agent: "sen", action: "holding", generation: 4, windowWr: 0.42, windowMatches: 10, consecutiveFailures: 0 },
+        // A pip entry with action 'retired' duplicates the retirements[]
+        // entry below — the feed must render the retirement once, from
+        // retirements[], and never as a second PIP row.
+        { agent: "mom", action: "retired", generation: 4, windowWr: 0.1, windowMatches: 10, consecutiveFailures: 2 }
+      ],
+      retirements: [
+        { agent: "mom", versionId: "mom@v2",
+          reason: "PIP failed 2 consecutive generation reviews (windowed WR 10.0% < 40%)",
+          replacementId: "mom@v3", parentVersionId: "vol@v1" }
+      ],
+      labGate: { gatedTests: 118, passes: 0 },
+      coalesced: false,
+      notes: ["No selection this generation: every voter is on a PIP or was just retired by one."]
+    }
+  ];
+
+  // Real events from the real service (seeded, deterministic): baseline at
+  // generation 0, then a generation-1 crossing where POL fails its window
+  // (WR 0.2 < 0.40, opens a PIP) and SEN is selected on a noise separation.
+  function realServiceEvents() {
+    const store = new LAB.LabResultsStore({ rootDir: __dirname });
+    const svc = new EVO.EvolutionService({ seed: 5, labStore: store });
+    const elo = (gen, ratings, matches, wins) => {
+      const agents = {};
+      ["mom", "vol", "pol", "sen", "risk"].forEach((k) => {
+        agents[k] = { rating: ratings[k], matches: matches[k], wins: wins[k], losses: matches[k] - wins[k] };
+      });
+      return { generation: gen, agents };
+    };
+    const m25 = { mom: 25, vol: 25, pol: 25, sen: 25, risk: 25 };
+    const w25 = { mom: 12, vol: 13, pol: 11, sen: 12, risk: 12 };
+    const s = svc.processEloSync(
+      elo(0, { mom: 1200, vol: 1200, pol: 1200, sen: 1200, risk: 1200 }, m25, w25),
+      null, "0xphase9c").state;
+    const r = svc.processEloSync(
+      elo(1, { mom: 1250, vol: 1210, pol: 1150, sen: 1200, risk: 1200 },
+        { mom: 35, vol: 35, pol: 35, sen: 35, risk: 35 },
+        { mom: 18, vol: 17, pol: 13, sen: 17, risk: 17 }),
+      s, "0xphase9c");
+    return r.events;
+  }
+
+  it("renders exactly the events in a fixture summary — selection, PIPs, retirement, ancestry", () => {
+    const html = P9G.evolutionFeedHTML(FIXTURE_EVENTS);
+    // 2 events: gen 3 = header + selection + 2 pips (4 rows);
+    // gen 4 = header + 2 pips + 1 retirement + 1 note (5 rows).
+    expect((html.match(/p9c-feed-row/g) || []).length).toBe(9);
+    // Selection with ancestry (parent version id).
+    expect(html).toContain("SELECTION — SEN sen@v2 → sen@v3 (parent mom@v2) · weak");
+    expect(html).toContain("mutation: weight 1 → 0.96");
+    // PIP actions, each with its real trigger data.
+    expect(html).toContain("PIP OPENED — POL: window win rate 20.0% &lt; 40% (10 matches) · weight 1 → 0.4 · learnRate 0.15 → 0.2");
+    expect(html).toContain("PIP STILL FAILING — VOL: window win rate 30.0% &lt; 40% · 1 consecutive failed review(s)");
+    expect(html).toContain("PIP RECOVERED — POL: window win rate 50.0% ≥ 45% — pre-PIP genome restored");
+    expect(html).toContain("PIP HOLDING — SEN: window win rate 42.0% — between trigger and recovery, no change");
+    // Retirement rendered once, from retirements[], with parent (ancestry).
+    expect(html).toContain("RETIREMENT — MOM mom@v2 retired: PIP failed 2 consecutive generation reviews (windowed WR 10.0% &lt; 40%) → mom@v3 (parent vol@v1)");
+    expect((html.match(/mom@v2 retired/g) || []).length).toBe(1);
+    expect(html.includes("PIP RETIRED")).toBe(false);
+    // Generation headers carry leader + separation label; newest first.
+    expect(html.indexOf("Gen 4")).toBeLessThan(html.indexOf("Gen 3"));
+    expect(html).toContain("leader VOL · separation noise (gap 20 vs 50.6-pt noise band)");
+    expect(html).toContain("No selection this generation: every voter is on a PIP or was just retired by one.");
+    // Footer: count + source + lab gate stamped on the latest event.
+    expect(html).toContain("Showing 2 of 2 recorded events");
+    expect(html).toContain("source: EvolutionService · /api/evolution");
+    expect(html).toContain("lab gate at latest event: 118 tested, 0 passed");
+  });
+
+  it("renders real EvolutionService output — selection, PIP, noise label, gate stamp", () => {
+    const events = realServiceEvents();
+    expect(events.length).toBe(1);
+    const html = P9G.evolutionFeedHTML(events);
+    expect((html.match(/p9c-feed-row/g) || []).length).toBe(4); // header + selection + pip + note
+    expect(html).toContain("SELECTION — SEN sen@v1 → sen@v2 (parent mom@v1) · noise");
+    expect(html).toContain("PIP OPENED — POL: window win rate 20.0% &lt; 40% (10 matches)");
+    expect(html).toContain("Selection on noise: leader lead of 40 is inside the 50.6-point random-walk band.");
+    expect(html).toContain("lab gate at latest event: 118 tested, 0 passed");
+  });
+
+  it("empty summary renders the honest empty state, never a fabricated event", () => {
+    [ [], null, undefined ].forEach((input) => {
+      const html = P9G.evolutionFeedHTML(input);
+      expect(html).toContain("No evolution events yet");
+      expect(html).toContain('data-state="empty"');
+      expect(html.includes("p9c-feed-row")).toBe(false);
+      expect(html.includes("SELECTION")).toBe(false);
+      expect(html.includes("sen@v")).toBe(false);
+      expect(html.includes("PIP OPENED")).toBe(false);
+    });
+  });
+
+  it("an unavailable fetch is distinct from the empty state — nothing is shown either way", () => {
+    const html = P9G.evolutionFeedHTML(null, { unavailable: true });
+    expect(html).toContain("Evolution events unavailable");
+    expect(html).toContain('data-state="unavailable"');
+    expect(html.includes("No evolution events yet")).toBe(false);
+    expect(html.includes("p9c-feed-row")).toBe(false);
+  });
+
+  it("unknown fields on an event are ignored, and event text is escaped", () => {
+    const ev = JSON.parse(JSON.stringify(FIXTURE_EVENTS[0]));
+    ev.bogusField = "BOGUS_MARKER_NEVER_RENDER";
+    ev.retirements = [{
+      agent: "sen", versionId: "sen@v9",
+      reason: "<script>alert(1)</script>",
+      replacementId: "sen@v10", parentVersionId: "mom@v1"
+    }];
+    const html = P9G.evolutionFeedHTML([ev]);
+    expect(html.includes("BOGUS_MARKER_NEVER_RENDER")).toBe(false);
+    expect(html.includes("<script>alert(1)</script>")).toBe(false);
+    expect(html).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
+  });
+
+  it("caps the feed at maxEntries, newest first", () => {
+    const many = [];
+    for (let g = 1; g <= 25; g++) {
+      many.push({
+        generation: g, timestamp: "2026-12-06T06:00:00.000Z", leader: "mom",
+        separation: { label: "noise", gap: 1, noiseBand: 50.6 },
+        selection: null, pips: [], retirements: [], notes: []
+      });
+    }
+    const html = P9G.evolutionFeedHTML(many);
+    expect((html.match(/data-kind="generation"/g) || []).length).toBe(20);
+    expect(html).toContain("Showing 20 of 25 recorded events");
+    expect(html).toContain("Gen 25");
+    expect(html.includes("Gen 5 ·")).toBe(false);
+  });
+});
+
+describe("Phase 9 Worker C — Signal discovery display", () => {
+  const P9G = require("./services/Phase9GameLayer.js");
+
+  it("with 0 gate passes it shows only the honest empty state — 118 tested, 0 passed", () => {
+    const html = P9G.signalDiscoveryHTML({ gatedTests: 118, passes: 0, passedFamilies: [] });
+    expect(html).toContain("No validated signals yet — 118 tested, 0 passed.");
+    expect(html).toContain('data-state="empty"');
+    expect(html).toContain("Exploratory screen hits are candidates for a future preregistered gate test");
+    expect(html.includes("Passed the lab gate")).toBe(false);
+    expect(html.includes("rare")).toBe(false);
+    expect(html.includes("🎉")).toBe(false);
+    expect(html.includes("leaderboard")).toBe(false);
+    expect(html.includes("p9c-disc-pass")).toBe(false);
+  });
+
+  it("a fixture with a hypothetical passed signal renders it by name — wiring is real, not hardcoded empty", () => {
+    const html = P9G.signalDiscoveryHTML({
+      gatedTests: 119, passes: 1,
+      passedFamilies: ["Volatility Singularity (weekly)"]
+    });
+    expect(html).toContain("Volatility Singularity (weekly)");
+    expect(html).toContain("Passed the lab gate");
+    expect(html).toContain('data-state="passed"');
+    expect(html).toContain("1 validated signal — 119 tested.");
+    expect(html.includes("No validated signals yet")).toBe(false);
+  });
+
+  it("passes with no returned family name invents no name", () => {
+    const html = P9G.signalDiscoveryHTML({ gatedTests: 119, passes: 1, passedFamilies: [] });
+    expect(html).toContain("no passed family name was returned");
+    expect(html).toContain('data-state="passed-unnamed"');
+    expect(html.includes("p9c-disc-pass")).toBe(false);
+  });
+
+  it("a missing gate state is unavailable, never a signal", () => {
+    const html = P9G.signalDiscoveryHTML(null);
+    expect(html).toContain("Signal discovery unavailable");
+    expect(html).toContain('data-state="unavailable"');
+    expect(html.includes("tested")).toBe(false);
+    expect(html.includes("Passed the lab gate")).toBe(false);
+  });
+
+  it("live /api/lab-results totals feed the display: 0 passes, empty state with the live count", async () => {
+    const app = require("./server.js");
+    const server = app.listen(0);
+    const base = `http://127.0.0.1:${server.address().port}`;
+    try {
+      const res = await fetch(`${base}/api/lab-results`);
+      const data = await res.json();
+      expect(res.status).toBe(200);
+      expect(data.success).toBe(true);
+      expect(data.totals.passes).toBe(0);
+      // 115 registry failures + R116–R118 quant-lab tests = 118.
+      expect(data.totals.gatedTests).toBe(118);
+      expect(data.passedFamilies).toEqual([]);
+      const html = P9G.signalDiscoveryHTML({
+        gatedTests: data.totals.gatedTests,
+        passes: data.totals.passes,
+        passedFamilies: data.passedFamilies
+      });
+      expect(html).toContain("No validated signals yet — 118 tested, 0 passed.");
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+});
+
+describe("Phase 9 Worker C — Game achievements", () => {
+  const P9G = require("./services/Phase9GameLayer.js");
+  const fs = require("fs");
+
+  function fakeStorage() {
+    const store = {};
+    return {
+      store,
+      getItem(k) { return Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null; },
+      setItem(k, v) { store[k] = String(v); }
+    };
+  }
+
+  it("defines exactly three achievements, each with its trigger in plain text, none implying skill or profit", () => {
+    expect(P9G.GAME_ACHIEVEMENT_DEFS.length).toBe(3);
+    expect(P9G.GAME_ACHIEVEMENT_DEFS.map((d) => d.id)).toEqual(
+      ["first-ssie-view", "ten-decisions", "first-evolution-event"]);
+    P9G.GAME_ACHIEVEMENT_DEFS.forEach((d) => {
+      expect(typeof d.title).toBe("string");
+      expect(d.title.length).toBeGreaterThan(0);
+      expect(typeof d.trigger).toBe("string");
+      expect(d.trigger.length).toBeGreaterThan(0);
+      expect(typeof d.threshold).toBe("number");
+      expect(d.threshold).toBeGreaterThan(0);
+      // No achievement may imply trading skill, profit, or predictive ability.
+      expect(/profit|p&l|pnl|balance|win rate|streak|skill|predict|edge|rich|winner/i.test(d.title + " " + d.trigger)).toBe(false);
+    });
+  });
+
+  it("each achievement unlocks only when its stated trigger condition is met", () => {
+    const zero = { ssieViews: 0, decisionsObserved: 0, evolutionEventsSeen: 0 };
+    expect(P9G.checkGameAchievements(zero, {})).toEqual([]);
+    expect(P9G.checkGameAchievements({ ssieViews: 1, decisionsObserved: 0, evolutionEventsSeen: 0 }, {}))
+      .toEqual(["first-ssie-view"]);
+    expect(P9G.checkGameAchievements({ ssieViews: 0, decisionsObserved: 9, evolutionEventsSeen: 0 }, {}))
+      .toEqual([]);
+    expect(P9G.checkGameAchievements({ ssieViews: 0, decisionsObserved: 10, evolutionEventsSeen: 0 }, {}))
+      .toEqual(["ten-decisions"]);
+    expect(P9G.checkGameAchievements({ ssieViews: 0, decisionsObserved: 0, evolutionEventsSeen: 1 }, {}))
+      .toEqual(["first-evolution-event"]);
+    // Already unlocked is never re-reported.
+    expect(P9G.checkGameAchievements(
+      { ssieViews: 5, decisionsObserved: 50, evolutionEventsSeen: 3 },
+      { "first-ssie-view": "2026-12-06T00:00:00.000Z", "ten-decisions": "2026-12-06T00:00:00.000Z", "first-evolution-event": "2026-12-06T00:00:00.000Z" }
+    )).toEqual([]);
+  });
+
+  it("recordGameEvent increments only the named counter, unlocks on threshold, never mutates its input", () => {
+    const before = P9G.createGameState();
+    const r1 = P9G.recordGameEvent(before, "ssie-viewed");
+    expect(before.counters.ssieViews).toBe(0); // input untouched
+    expect(r1.state.counters.ssieViews).toBe(1);
+    expect(r1.newlyUnlocked).toEqual(["first-ssie-view"]);
+    expect(typeof r1.state.unlocked["first-ssie-view"]).toBe("string");
+
+    let s = P9G.createGameState();
+    for (let i = 0; i < 9; i++) s = P9G.recordGameEvent(s, "decision-observed").state;
+    expect(s.counters.decisionsObserved).toBe(9);
+    expect(s.unlocked["ten-decisions"]).toBe(undefined);
+    const r10 = P9G.recordGameEvent(s, "decision-observed");
+    expect(r10.state.counters.decisionsObserved).toBe(10);
+    expect(r10.newlyUnlocked).toEqual(["ten-decisions"]);
+
+    // Evolution counter keeps the max events seen, never rewinds.
+    const e1 = P9G.recordGameEvent(P9G.createGameState(), "evolution-event-seen", 5);
+    expect(e1.state.counters.evolutionEventsSeen).toBe(5);
+    expect(e1.newlyUnlocked).toEqual(["first-evolution-event"]);
+    const e2 = P9G.recordGameEvent(e1.state, "evolution-event-seen", 3);
+    expect(e2.state.counters.evolutionEventsSeen).toBe(5);
+    expect(e2.newlyUnlocked).toEqual([]);
+
+    // Unknown kinds change nothing.
+    const bad = P9G.recordGameEvent(P9G.createGameState(), "made-a-profit");
+    expect(bad.state.counters).toEqual({ ssieViews: 0, decisionsObserved: 0, evolutionEventsSeen: 0 });
+    expect(bad.newlyUnlocked).toEqual([]);
+  });
+
+  it("achievement state never writes to the trade ledger — exactly one storage key, no balance/P&L fields", () => {
+    const storage = fakeStorage();
+    const state = P9G.recordGameEvent(P9G.createGameState(), "ssie-viewed").state;
+    P9G.saveGameState(storage, state);
+    expect(Object.keys(storage.store)).toEqual([P9G.GAME_STORAGE_KEY]);
+    expect(P9G.GAME_STORAGE_KEY).toBe("tradeArena.gameAchievements.v1");
+    const saved = JSON.parse(storage.store[P9G.GAME_STORAGE_KEY]);
+    expect(Object.keys(saved).sort()).toEqual(["counters", "unlocked"]);
+    expect(Object.keys(saved.counters).sort()).toEqual(["decisionsObserved", "evolutionEventsSeen", "ssieViews"]);
+    expect(/balance|pnl|p&l|trade|ledger|wallet|profit/i.test(JSON.stringify(saved))).toBe(false);
+    // Round-trip through the same key.
+    const loaded = P9G.loadGameState(storage);
+    expect(loaded.counters.ssieViews).toBe(1);
+    expect(typeof loaded.unlocked["first-ssie-view"]).toBe("string");
+    // A corrupt stored value is discarded, not trusted.
+    storage.setItem(P9G.GAME_STORAGE_KEY, "{not json");
+    expect(P9G.loadGameState(storage)).toEqual(P9G.createGameState());
+    // No storage at all (Node): in-memory fallback still round-trips.
+    const mem = P9G.saveGameState(null, state);
+    expect(P9G.loadGameState(null).counters.ssieViews).toBe(1);
+    expect(mem.counters.ssieViews).toBe(1);
+  });
+
+  it("the module never fetches, never touches localStorage directly, and holds no ledger reference", () => {
+    const src = fs.readFileSync("./services/Phase9GameLayer.js", "utf8");
+    expect(src.includes("fetch(")).toBe(false);
+    expect(src.includes("XMLHttpRequest")).toBe(false);
+    // Storage is injected by the caller; the module never touches the
+    // browser's localStorage directly (a comment may name the type).
+    expect(src.includes("localStorage.getItem")).toBe(false);
+    expect(src.includes("localStorage.setItem")).toBe(false);
+    expect(src.includes("window.localStorage")).toBe(false);
+    expect(src.includes("trade_arena")).toBe(false);
+    expect(src.includes("users.json")).toBe(false);
+    expect(src.includes("Math.random")).toBe(false);
+  });
+
+  it("achievementsHTML lists every achievement with its trigger and the game-only disclaimer", () => {
+    const locked = P9G.achievementsHTML({});
+    expect(locked).toContain("Game achievements only");
+    expect(locked).toContain("No P&amp;L, no balance, no money, no skill implied.");
+    P9G.GAME_ACHIEVEMENT_DEFS.forEach((d) => {
+      expect(locked).toContain(d.title);
+      expect(locked).toContain(d.trigger);
+      expect(locked).toContain('data-state="locked" data-id="' + d.id + '"');
+    });
+    const unlocked = P9G.achievementsHTML({ "first-ssie-view": "2026-12-06T07:00:00.000Z" });
+    expect(unlocked).toContain('data-state="unlocked" data-id="first-ssie-view"');
+    expect(unlocked).toContain("unlocked 2026-12-06T07:00:00.000Z");
+    expect(unlocked).toContain('data-state="locked" data-id="ten-decisions"');
+  });
+});
+
+describe("Phase 9 Worker C — Lab gate totals (registry + quant-lab)", () => {
+  const LAB = require("./services/LabResultsStore.js");
+  const fs = require("fs");
+  const os = require("os");
+  const path = require("path");
+
+  it("fixture: registry floor (115) + quant-lab cumulative (118) = totals 118, 0 passes", () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), "p9c-lab-"));
+    try {
+      const repo = path.join(base, "repo");
+      const ql = path.join(base, "quant-lab");
+      fs.mkdirSync(path.join(repo, "strategies"), { recursive: true });
+      fs.mkdirSync(ql, { recursive: true });
+      fs.writeFileSync(
+        path.join(repo, "strategies", "failed-strategies.json"),
+        JSON.stringify({ totals: { labFailures: 115, labPasses: 0 } })
+      );
+      fs.writeFileSync(
+        path.join(ql, "RESULTS_R118.md"),
+        "# Results — Test #118\n\n- Cumulative count: **118 tests, 0 passes.**\n"
+      );
+      fs.writeFileSync(
+        path.join(ql, "RESULTS_R117.md"),
+        "# Results — Test #117\n\n- Cumulative count: **117 tests, 0 passes.**\n"
+      );
+      const s = new LAB.LabResultsStore({ rootDir: repo }).getSummary();
+      expect(s.totals).toEqual({ gatedTests: 118, passes: 0 });
+      expect(s.registry).toEqual({ gatedTests: 115, passes: 0 });
+      expect(s.quantLab).toEqual({ files: 2, gatedTests: 118, passes: 0 });
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it("fixture: without a sibling quant-lab the registry is the floor (115, 0 passes)", () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), "p9c-lab-"));
+    try {
+      const repo = path.join(base, "repo");
+      fs.mkdirSync(path.join(repo, "strategies"), { recursive: true });
+      fs.writeFileSync(
+        path.join(repo, "strategies", "failed-strategies.json"),
+        JSON.stringify({ totals: { labFailures: 115, labPasses: 0 } })
+      );
+      const s = new LAB.LabResultsStore({ rootDir: repo }).getSummary();
+      expect(s.totals).toEqual({ gatedTests: 115, passes: 0 });
+      expect(s.quantLab).toBe(null);
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it("fixture: an empty directory still returns an empty summary, not an error", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "p9c-lab-"));
+    try {
+      const s = new LAB.LabResultsStore({ rootDir: tmp }).getSummary();
+      expect(s.totals).toEqual({ gatedTests: 0, passes: 0 });
+      expect(s.registry).toBe(null);
+      expect(s.quantLab).toBe(null);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("real repo: totals are the verified 118 tests, 0 passes (108 ROUND + 115 registry + 118 quant-lab)", () => {
+    const s = new LAB.LabResultsStore({ rootDir: __dirname }).getSummary();
+    expect(s.totals.gatedTests).toBe(118);
+    expect(s.totals.passes).toBe(0);
+    expect(s.registry.gatedTests).toBe(115);
+    expect(s.quantLab.gatedTests).toBe(118);
+    expect(s.passedFamilies).toEqual([]);
+  });
+});
+
+describe("Phase 9 Worker C — index.html wiring", () => {
+  const fs = require("fs");
+
+  it("learn panel has the feed, discovery and achievements sections, and the glue is wired", () => {
+    const html = fs.readFileSync("./index.html", "utf8");
+    expect(html).toContain('<script src="services/Phase9GameLayer.js" defer></script>');
+    expect(html).toContain('id="evolutionFeed"');
+    expect(html).toContain('id="signalDiscovery"');
+    expect(html).toContain('id="gameAchievements"');
+    expect(html).toContain("Achievements — Game Only");
+    // Glue: panel open renders all three; evolution fetch renders the feed.
+    expect(html).toContain("renderSignalDiscovery(); renderGameAchievements();");
+    expect(html).toContain("renderEvolutionFeed(events);");
+    expect(html).toContain("renderEvolutionFeed([]);");
+    expect(html).toContain("renderEvolutionFeed(null, true);");
+    // Counter hooks: real SSIE view, real paper decision, real evolution event.
+    expect(html).toContain("gameAchievementsMark('ssie-viewed')");
+    expect(html).toContain("gameAchievementsMark('decision-observed')");
+    expect(html).toContain("gameAchievementsMark('evolution-event-seen', events.length)");
+    // The paper-decision hook counts paper only — live fills are excluded.
+    expect(html).toContain("!bot.lastTrade.live && typeof gameAchievementsMark === 'function'");
+    // Discovery reads the live gate endpoint; the earn panel is untouched.
+    expect(html).toContain("fetch('/api/lab-results')");
+    expect(html).toContain("earn-dashboard.js");
+    // No stale lab count left in the SSIE footer (was 0/115, lab is 118).
+    expect(html.includes("lab gate (0/115)")).toBe(false);
+  });
+});
 
 run().catch((error) => {
   console.error("❌ Test runner failed:", error);

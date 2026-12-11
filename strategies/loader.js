@@ -6,6 +6,13 @@
 const fs = require('fs');
 const path = require('path');
 
+// Phase 4 blocklist: strategies that failed the lab gate (115 tests, 0
+// passes) must never load or execute, under any name or id. Enforcement
+// is by fingerprint (indicators / parameter signature / known ids), not
+// by exact name, so a renamed reintroduction is caught too. See
+// strategies/failed-strategies.json and failed-strategy-registry.js.
+const blocklist = require('./failed-strategy-registry');
+
 class StrategyLoader {
   constructor() {
     this.strategies = new Map();
@@ -72,6 +79,26 @@ class StrategyLoader {
             // Validate strategy module
             if (this.isValidStrategy(strategyModule)) {
               const strategyId = path.parse(file).name;
+
+              // Phase 4 blocklist: reject by fingerprint (rename-proof).
+              // The file source is the strongest signal — a renamed copy
+              // of a failed strategy still carries its logic.
+              let fileSource = null;
+              try {
+                fileSource = fs.readFileSync(filePath, 'utf8');
+              } catch (e) {
+                // Unreadable source: fall back to module-only matching.
+              }
+              const blocked = this.checkBlocked(strategyModule, strategyId, fileSource);
+              if (blocked) {
+                console.warn(
+                  `[StrategyLoader] BLOCKED strategy ${file} (${type}): matches failed family ` +
+                  `"${blocked.familyName}" (${blocked.familyId}) — ${blocked.reason}. ` +
+                  `See strategies/failed-strategies.json. Strategy not loaded.`
+                );
+                continue;
+              }
+
               this.strategies.set(strategyId, {
                 ...strategyModule,
                 id: strategyId,
@@ -160,6 +187,18 @@ class StrategyLoader {
       throw new Error(`Strategy not found: ${strategyId}`);
     }
 
+    // Phase 4 blocklist backstop: refuse even if a blocked strategy was
+    // forced into the map by hand (load-time rejection is the first line;
+    // this is the second). A blocked id alone is enough to refuse.
+    const blocked = this.checkBlocked(strategy, strategyId, null);
+    if (blocked) {
+      throw new Error(
+        `Strategy ${strategyId} is BLOCKED: matches failed family ` +
+        `"${blocked.familyName}" (${blocked.familyId}) — ${blocked.reason}. ` +
+        `See strategies/failed-strategies.json.`
+      );
+    }
+
     try {
       // Execute the strategy
       const result = await strategy.execute(marketData, params);
@@ -245,6 +284,19 @@ class StrategyLoader {
   }
 
   /**
+   * Phase 4 blocklist check. Returns { familyId, familyName, reason } when
+   * the strategy matches a failed family (by id, parameter signature, or
+   * indicator/shape fingerprint), or null when it is clear.
+   * @param {Object} strategyModule - strategy module (info + execute)
+   * @param {string} [strategyId] - id under which it would be loaded
+   * @param {string} [sourceText] - file contents when loaded from disk
+   * @returns {Object|null} Block match or null
+   */
+  checkBlocked(strategyModule, strategyId, sourceText) {
+    return blocklist.checkStrategy(strategyModule, strategyId, sourceText);
+  }
+
+  /**
    * Add a new custom strategy
    * @param {string} strategyId - Strategy identifier
    * @param {Object} strategyCode - Strategy module code
@@ -255,6 +307,19 @@ class StrategyLoader {
       // Validate strategy code
       if (!this.isValidStrategy(strategyCode)) {
         throw new Error('Invalid strategy format');
+      }
+
+      // Phase 4 blocklist: reject before anything is written to disk.
+      // A renamed copy of a failed strategy is caught on its parameter
+      // signature and indicator fingerprint, not on its name.
+      const blocked = this.checkBlocked(strategyCode, strategyId, null);
+      if (blocked) {
+        console.error(
+          `[StrategyLoader] BLOCKED custom strategy ${strategyId}: matches failed family ` +
+          `"${blocked.familyName}" (${blocked.familyId}) — ${blocked.reason}. ` +
+          `See strategies/failed-strategies.json. Strategy not added.`
+        );
+        return false;
       }
 
       // Write to file

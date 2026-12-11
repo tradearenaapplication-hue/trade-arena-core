@@ -1,0 +1,513 @@
+{
+  "version": "1.0.0",
+  "date": "2026-12-06",
+  "title": "Trade Arena failed-strategy registry — machine-readable blocklist (Phase 4)",
+  "scope": "Demo/paper only. Every entry below failed the lab gate (pre-registered variants, chronological in-sample/out-of-sample split, coin-flip or random-portfolio control, Bonferroni correction across the CUMULATIVE test count, 80bps round-trip costs unless a lower cost is evidenced in writing, n >= 30 OOS trades). A strategy matching a family fingerprint must not be loaded or executed by the strategy loader, under any name or id. A renamed reintroduction is blocked by fingerprint, not by exact name.",
+  "gate": "Out-of-sample: win-rate edge over control > 2x noise band, two-proportion p < 0.05 / cumulative tests, P&L edge over control > 0, n_OOS >= 30. All four required.",
+  "totals": { "families": 18, "engine9Families": 16, "labDerivedFamilies": 2, "labFailures": 115, "labPasses": 0 },
+  "countingNote": "Test numbers 1-115 are assigned in results-file order within each round; cumulative counters pin the round boundaries (3 after rounds 1-2, 35 after round 3, 69 after round 4, 75 after round 6, 82 after round 7, 85 after round 8, 88 after round 9, 91 after round 10, 94 after round 11, 97 after round 12, 100 after round 13, 103 after round 14, 105 after round 15, 108 after round 16, 109 after round 17, 115 after quant-lab R110-R115). Two source inconsistencies are flagged, not silently resolved: (a) the edge-hunt summary notes one line in ROUND4_RESULTS.md says '0 of 7 in Round 2', which does not reconcile with the cumulative counters — the counters are used here; (b) ROUND4_RESULTS.md's job table says Job 2 is 19 variants but its own result tables list 23 (Dual Thrust 10, Supertrend 2, RSI momentum 4, Donchian 6, breakout 1) — 23 is used here, giving round 4 its stated total of 34. The round-2 80bps runs of the D1-D6/S1 variants (VALIDATED_TREND_LONG_HISTORY.md) are the same variants as round-3 tests 8-20 at 20bps, so they are recorded once, with the 80bps run noted in the entry.",
+  "families": [
+    {
+      "id": "trend-4h-btc-eth",
+      "name": "4h BTC/ETH trend following (SMA crossover + RSI confirm + regime gate + ATR exits)",
+      "status": "BLOCKED",
+      "engine9": true,
+      "fingerprint": {
+        "indicators": ["SMA crossover (fast/slow, e.g. 10/30 or 5/20)", "RSI confirmation (e.g. RSI(14) > 50 long / < 50 short)", "regime filter (BULL/BEAR only, skip CHOP/HIGH_VOL)", "ATR-based stop (e.g. 1x-2x ATR(14)) and take-profit (e.g. 2x stop)"],
+        "lookback": "4h bars (also tested daily/weekly — same shape, no edge)",
+        "universe": "BTC/ETH (BTC/ETH ratio spread variant also failed)",
+        "shape": "long/short trend-following on crossover events; one position at a time; 1% risk per trade",
+        "costs": "80bps round trip (also failed at evidenced 20bps)",
+        "holding": "max hold 24 bars (48/96 also tested, failed)",
+        "notes": "The D1 baseline (10/30 + RSI + regime, SL 1.0x ATR, TP 2x, hold 24) is EXACTLY strategies/core/validated-trend.js defaults — see provenance.verdict. Wilder vs simple-average RSI, event vs persistent-state crossovers, and regime on/off were all tested as variants; none passes."
+      },
+      "match": {
+        "ids": ["validated-trend", "validated_trend", "validatedtrend", "validated-trend-strategy"],
+        "params": [["fastPeriod", "shortPeriod"], ["slowPeriod", "longPeriod"], ["rsiPeriod"], ["allowedRegimes"], ["atrPeriod"], ["stopAtrMult"]],
+        "groups": [["sma", "rsi", "regime", "atr"]]
+      },
+      "evidence": ["EDGE_RESEARCH.md", "VALIDATED_TREND_RESULTS.md", "VALIDATED_TREND_LONG_HISTORY.md", "ROUND3_RESULTS.md", "ROUND3_CHEAP_DONCHIAN_RESULTS.md", "ROUND3_LONGER_HORIZONS_RESULTS.md", "ROUND4_RESULTS.md"],
+      "labTests": [1, 2, 3, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 36, 37]
+    },
+    {
+      "id": "funding-carry",
+      "name": "Funding-rate carry",
+      "status": "BLOCKED",
+      "engine9": true,
+      "fingerprint": {
+        "indicators": ["perpetual funding rate (8h) as the carry signal"],
+        "lookback": "funding-rate threshold (0 or 0.0001 tested)",
+        "universe": "BTC/ETH perps",
+        "shape": "short the positive-funding side (or long negative) to collect funding; price leg unhedged",
+        "costs": "20bps round trip (also negative at 80bps)",
+        "holding": "~2 days average",
+        "notes": "Funding itself is real (+$719 to +$2,600 earned OOS) but the price leg eats it: short into a rising market. Costs alone exceed funding earned at thr=0."
+      },
+      "match": { "ids": ["funding-carry", "funding_carry"], "params": [], "groups": [["funding", "carry"], ["funding rate"]] },
+      "evidence": ["ROUND3_RESULTS.md", "FUNDING_CARRY_RESULTS.md", "FUNDING_ARB_BLUEPRINT.md", "FUNDING.md"],
+      "labTests": [4, 5, 6, 7]
+    },
+    {
+      "id": "cross-dex-arb",
+      "name": "Cross-exchange / cross-DEX arbitrage (same-pair, triangular, flash-loan)",
+      "status": "BLOCKED",
+      "engine9": true,
+      "fingerprint": {
+        "indicators": ["cross-venue price gap (same pair on two venues/DEXes, or triangular cycle)"],
+        "lookback": "spot quotes, minutes-scale window",
+        "universe": "WETH/USDC on Base (Uniswap V3 vs Aerodrome); USDC/WETH/cbBTC triangle",
+        "shape": "buy low venue / sell high venue in one round trip, flash-loan notional $1,000",
+        "costs": "both venues' pool fees + flash fee + gas; the fee differential IS the gap",
+        "holding": "single round trip",
+        "notes": "Raw gap +17.7 to +73.5bps (mean +49.5) is mostly the fee differential (Aerodrome ~0.3% vs Uni 0.05-0.10%). Best round trip -$2.99 (round 17), -$1.01 (round 3). NOT a loader strategy — see nonLoaderCode."
+      },
+      "match": { "ids": ["cross-dex-arb", "cross_dex_arb", "crossdex-arb"], "params": [], "groups": [["cross-dex", "arbitrage"], ["cross dex", "arbitrage"], ["triangular", "arbitrage"], ["arbitrage", "uniswap"], ["arbitrage", "aerodrome"], ["flash loan", "arbitrage"]] },
+      "evidence": ["ROUND17_RESULTS.md", "ROUND3_RESULTS.md", "ARBITRAGE_RESULTS.md", "ARB_PREREG.md", "crossdex-arb-test-results.json"],
+      "labTests": [35, 109]
+    },
+    {
+      "id": "market-making",
+      "name": "BTC/SOL market making",
+      "status": "BLOCKED",
+      "engine9": true,
+      "fingerprint": {
+        "indicators": ["two-sided quoting, bid/ask spread capture, inventory control"],
+        "lookback": "order-book tick data",
+        "universe": "BTC/SOL",
+        "shape": "passive quotes both sides, earn spread minus adverse selection",
+        "costs": "exchange fees/rebates (needs fee data)",
+        "holding": "seconds-minutes",
+        "notes": "Ruled UNTESTABLE in round 4 (needs full order-book snapshots + latency; no bulk free feed). Blocked as a family anyway: no evidence exists, and a reintroduction would be an untested claim, not a tested strategy. No counted lab tests."
+      },
+      "match": { "ids": ["market-making", "market_making"], "params": [], "groups": [["market making"], ["market-making"]] },
+      "evidence": ["ROUND4_RESULTS.md", "MARKET_MAKING_RESEARCH.md", "MM_PREREG.md"],
+      "labTests": []
+    },
+    {
+      "id": "momentum-rotation",
+      "name": "Momentum rotation (cross-sectional and time-series, incl. reversal)",
+      "status": "BLOCKED",
+      "engine9": true,
+      "fingerprint": {
+        "indicators": ["past-return ranking across a universe (7d or 28d lookback) or absolute past return (time-series)"],
+        "lookback": "7d / 28d ranking; weekly rebalance; 4-week rebalance (weekly momentum)",
+        "universe": "multi-coin crypto universe; BTC/ETH weekly; 24-coin Binance US universe (round 16)",
+        "shape": "long winners / short losers (cross-sectional) or long/flat on positive past return (time-series); reversal = opposite sign, same machinery",
+        "costs": "80bps round trip — turnover kills the cross-sectional versions even where gross is positive",
+        "holding": "1 week (weekly rebalance); 4 weeks (weekly momentum); 5 minutes (round 16 top-gainer rule)",
+        "notes": "Both directions of the 7-day ranking family failed (R110 reversal, R112 momentum). The 28-day lookback fixed turnover but killed the signal (R113 gross +0.59% OOS). Time-series momentum gross OOS is negative (R114). Round 16 top-gainer rule: only 2/1,701 OOS trades profitable."
+      },
+      "match": { "ids": ["momentum-rotation", "momentum_rotation"], "params": [], "groups": [["momentum", "rotation"], ["cross-sectional", "momentum"], ["cross sectional", "momentum"], ["momentum", "rank"], ["cross-sectional", "reversal"], ["cross sectional", "reversal"], ["time-series momentum"], ["time series momentum"], ["top gainer", "momentum"]] },
+      "evidence": ["ROUND4_RESULTS.md", "ROUND6_RESULTS.md", "ROUND16_RESULTS.md", "~/workspace/quant-lab/RESULTS_R110.md", "~/workspace/quant-lab/RESULTS_R111.md", "~/workspace/quant-lab/RESULTS_R112.md", "~/workspace/quant-lab/RESULTS_R113.md", "~/workspace/quant-lab/RESULTS_R114.md"],
+      "labTests": [38, 39, 40, 41, 70, 71, 106, 107, 108, 110, 111, 112, 113, 114]
+    },
+    {
+      "id": "cointegration-pairs",
+      "name": "BTC/ETH cointegration pairs (incl. ratio mean-reversion)",
+      "status": "BLOCKED",
+      "engine9": true,
+      "fingerprint": {
+        "indicators": ["BTC/ETH price ratio or spread; ADF cointegration test; estimated hedge ratio; z-score of spread"],
+        "lookback": "ratio z-score / half-life exits",
+        "universe": "BTC/ETH pair (also BTC/ETH spread 4h)",
+        "shape": "fade the spread (long the cheap leg / short the rich leg) on z extremes; half-life-timed exits",
+        "costs": "80bps round trip (160bps for the spread variant)",
+        "holding": "half-life based",
+        "notes": "Pairs fail ADF cointegration (t=-2.16 / -1.84 vs 5% crit -2.86). Three failed formulations of the same idea: ratio trend, fixed-z fade, cointegration with half-life timing."
+      },
+      "match": { "ids": ["cointegration-pairs", "pairs-trading", "pairs_trading"], "params": [], "groups": [["cointegrat"], ["pairs", "hedge"], ["pairs trading"], ["ratio", "mean-reversion"]] },
+      "evidence": ["ROUND3_RESULTS.md", "ROUND3_CHEAP_DONCHIAN_RESULTS.md", "ROUND6_RESULTS.md"],
+      "labTests": [20, 72, 73]
+    },
+    {
+      "id": "vol-breakout-regime-timing",
+      "name": "Volatility breakout / regime timing (Donchian, vol-expansion, 20-bar breakout, regime-gated breakout)",
+      "status": "BLOCKED",
+      "engine9": true,
+      "fingerprint": {
+        "indicators": ["Donchian channel (24-bar) or 20-bar breakout; ATR expansion (ATR > 1.5x ATR 20 bars ago); volatility-regime gate"],
+        "lookback": "20-24 bars; 4h and daily",
+        "universe": "BTC/ETH/SOL, pooled variants included",
+        "shape": "long/short on breakout of the channel, or long-only in low-vol regime; hard stop 2x ATR; time exit 12 bars",
+        "costs": "80bps round trip (C1/C2 also failed at evidenced 20bps)",
+        "holding": "12 bars (48h) or 20-bar breakout hold",
+        "notes": "Essentially a coin flip (B1/B2 edges +0.4pp/-0.2pp, PF 0.58-0.59) — frequent false breakouts hitting the 1.5x-2x ATR stop. The regime filter tested in isolation (round 9) fails on its own."
+      },
+      "match": { "ids": ["vol-breakout", "volatility-breakout", "regime-timing"], "params": [], "groups": [["donchian"], ["volatility", "breakout"], ["breakout", "regime"], ["volatility", "regime", "timing"]] },
+      "evidence": ["ROUND3_RESULTS.md", "ROUND4_RESULTS.md", "ROUND6_RESULTS.md", "ROUND7_RESULTS.md", "ROUND9_RESULTS.md"],
+      "labTests": [33, 34, 58, 59, 60, 61, 62, 63, 64, 74, 75, 76, 77, 78, 79, 86, 87, 88]
+    },
+    {
+      "id": "coinbase-premium",
+      "name": "Coinbase premium mean reversion / continuation",
+      "status": "BLOCKED",
+      "engine9": true,
+      "fingerprint": {
+        "indicators": ["Coinbase-vs-Binance premium z-score (180-bar mean/sd, |z| >= 2 or >= 3)"],
+        "lookback": "30-day (180-bar) z window on 4h bars",
+        "universe": "BTC (round 7 D1, round 10 H1/H3) and ETH (H2)",
+        "shape": "fade the premium (round 10) or follow it (round 7 D1 continuation) — BOTH directions tested",
+        "costs": "80bps round trip",
+        "holding": "12 bars (48h), stop 2x ATR",
+        "notes": "Both directions of the same signal failing is the cleanest falsification of the family: continuation lost $4,652 (round 7) and mean-reversion fails too (round 10). The premium carries no directional information about the next 48h."
+      },
+      "match": { "ids": ["coinbase-premium", "coinbase_premium"], "params": [], "groups": [["coinbase", "premium"], ["premium", "mean reversion"], ["premium", "reversion"]] },
+      "evidence": ["ROUND7_RESULTS.md", "ROUND10_RESULTS.md"],
+      "labTests": [80, 89, 90, 91]
+    },
+    {
+      "id": "taker-flow",
+      "name": "Taker-flow imbalance (order-book imbalance proxy)",
+      "status": "BLOCKED",
+      "engine9": true,
+      "fingerprint": {
+        "indicators": ["1h buy-share z-score (window 6 or 24, z threshold 1.5 or 1.0)"],
+        "lookback": "1h bars, z window 6/24",
+        "universe": "BTC, SOL",
+        "shape": "long on high buy-share z (taker buying imbalance leads price)",
+        "costs": "20bps round trip",
+        "holding": "next-bar / short-horizon",
+        "notes": "Closest: I2 SOL edge +4.0pp vs 10.1pp noise, p=0.55 — a weak near-miss that still lost money."
+      },
+      "match": { "ids": ["taker-flow", "taker_flow"], "params": [], "groups": [["taker", "flow"], ["taker", "imbalance"], ["order book", "imbalance"], ["order-book", "imbalance"]] },
+      "evidence": ["ROUND11_RESULTS.md"],
+      "labTests": [92, 93, 94]
+    },
+    {
+      "id": "fomc-drift",
+      "name": "FOMC decision-day drift (event-driven)",
+      "status": "BLOCKED",
+      "engine9": true,
+      "fingerprint": {
+        "indicators": ["FOMC decision calendar (65 scheduled dates, 2019-2026)"],
+        "lookback": "event day only",
+        "universe": "BTC/ETH 4h",
+        "shape": "long at the close of the 4h bar containing the 14:00 ET decision; hold 24h (E1/E2) or 4h (E3)",
+        "costs": "20bps round trip",
+        "holding": "4h or 24h post-announcement",
+        "notes": "Closest: E3 BTC 4h edge +16.1pp vs 18.0pp noise, p=0.20 — NOT a near-miss (in-sample contradicts, 44.4% WR)."
+      },
+      "match": { "ids": ["fomc-drift", "fomc_drift"], "params": [], "groups": [["fomc"], ["fed", "drift"]] },
+      "evidence": ["ROUND12_RESULTS.md"],
+      "labTests": [95, 96, 97]
+    },
+    {
+      "id": "calendar-effects",
+      "name": "Turn-of-month / Friday / weekend calendar effects",
+      "status": "BLOCKED",
+      "engine9": true,
+      "fingerprint": {
+        "indicators": ["calendar: day-of-week / day-of-month (turn-of-month window, Friday, weekend Fri 20:00 UTC -> Mon 00:00 UTC)"],
+        "lookback": "daily bars; weekend 52h hold",
+        "universe": "BTC/ETH",
+        "shape": "long-only on the calendar window (turn-of-month, Friday, weekend)",
+        "costs": "20bps round trip (15bps sensitivity for the R2 re-run)",
+        "holding": "calendar window only",
+        "notes": "Calendar family exhausted (round 13 verdict). Closest: K1 edge +14.0pp vs 15.2pp noise, p=0.20 — NOT a near-miss (in-sample contradicts). Step-9 re-run of K1 at a new window and at 15bps still fails (round 15)."
+      },
+      "match": { "ids": ["calendar-effects", "turn-of-month", "turn_of_month"], "params": [], "groups": [["turn-of-month"], ["turn of month"], ["friday effect"], ["day-of-week"], ["day of week"], ["calendar effect"], ["weekend seasonality"]] },
+      "evidence": ["ROUND7_RESULTS.md", "ROUND13_RESULTS.md", "ROUND15_RESULTS.md"],
+      "labTests": [81, 82, 98, 99, 100, 104, 105]
+    },
+    {
+      "id": "exchange-flow",
+      "name": "Exchange-flow strategies (on-chain exchange netflow)",
+      "status": "BLOCKED",
+      "engine9": true,
+      "fingerprint": {
+        "indicators": ["CoinMetrics daily exchange netflow z-score (30d window, |z| >= 1.5 or >= 1.0)"],
+        "lookback": "30d z window, daily bars",
+        "universe": "BTC/ETH",
+        "shape": "trade the direction implied by exchange netflow; 1-day hold",
+        "costs": "20bps round trip",
+        "holding": "1 day",
+        "notes": "Closest: N1 edge -2.0pp within half noise + positive P&L edge — a WEAK near-miss that still lost money (-$317.73), WR below coin flip (40.7% vs 42.7%), p=0.73."
+      },
+      "match": { "ids": ["exchange-flow", "exchange_flow"], "params": [], "groups": [["exchange", "flow"], ["exchange", "netflow"], ["netflow"], ["on-chain", "flow"], ["onchain", "flow"]] },
+      "evidence": ["ROUND14_RESULTS.md"],
+      "labTests": [101, 102, 103]
+    },
+    {
+      "id": "youtube-dual-thrust",
+      "name": "YouTube / Dual Thrust (Dual Thrust, Supertrend, RSI momentum as taught)",
+      "status": "BLOCKED",
+      "engine9": true,
+      "fingerprint": {
+        "indicators": ["Dual Thrust range breakout (K 0.4/0.5/0.6, 3d/4d/5d range); Supertrend (ATR bands); RSI momentum (long-only on rising RSI)"],
+        "lookback": "1h bars (Dual Thrust), 2h (Supertrend), 4h/6h (RSI momentum)",
+        "universe": "BTC/ETH",
+        "shape": "always-in flip (Dual Thrust) or long-only trend (Supertrend, RSI momentum)",
+        "costs": "80bps round trip",
+        "holding": "until flip (Dual Thrust); trend hold",
+        "notes": "Coded exactly as taught. Closest signal is negative: Dual Thrust wins less often than random (e.g. DT-B1 edge -12.0pp, p=6.3e-4 — significantly WORSE than a coin flip)."
+      },
+      "match": { "ids": ["dual-thrust", "dual_thrust", "supertrend"], "params": [], "groups": [["dual thrust"], ["dual-thrust"], ["supertrend"], ["rsi momentum"]] },
+      "evidence": ["ROUND4_RESULTS.md", "YOUTUBE_STRATEGY_SHORTLIST.md"],
+      "labTests": [42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57]
+    },
+    {
+      "id": "meme-rotation",
+      "name": "Meme-coin rotation",
+      "status": "BLOCKED",
+      "engine9": true,
+      "fingerprint": {
+        "indicators": ["meme-coin trend (SMA(20) cross + 14d return > 0, ATR stop); meme fade (7d return <= -25%); weekly meme momentum rotation vs BTC (best prior-4-week return)"],
+        "lookback": "daily bars (M1/M2), weekly (M3)",
+        "universe": "pooled 5 memes (DOGE/SHIB/PEPE/WIF/BONK/FLOKI/TRUMP set)",
+        "shape": "trend, fade, or weekly rotation into the best prior-4-week meme",
+        "costs": "80bps round trip",
+        "holding": "7 days (fade) / 1 week (rotation)",
+        "notes": "Weekly meme-momentum rotation loses $18,310 vs BTC out-of-sample."
+      },
+      "match": { "ids": ["meme-rotation", "meme_rotation"], "params": [], "groups": [["meme"]] },
+      "evidence": ["ROUND4_RESULTS.md"],
+      "labTests": [65, 66, 67]
+    },
+    {
+      "id": "prediction-markets",
+      "name": "Prediction markets (Polymarket favourite/longshot)",
+      "status": "BLOCKED",
+      "engine9": true,
+      "fingerprint": {
+        "indicators": ["Polymarket prices: buy favourite 80-97c, or fade extreme longshots (YES <= 5c, buy NO); 7d out"],
+        "lookback": "7 days to resolution",
+        "universe": "Polymarket contracts",
+        "shape": "favourite-longshot bias exploitation",
+        "costs": "time-varying Polymarket fees",
+        "holding": "to resolution / 7d",
+        "notes": "Infeasible for Australians (geo/regulatory) as well as failing: PM-F1 loses money even before costs; PM-F2 'passes' the letter of the gate only because its control loses catastrophically — it still loses money."
+      },
+      "match": { "ids": ["prediction-markets", "prediction_markets", "polymarket"], "params": [], "groups": [["prediction market"], ["polymarket"], ["longshot"]] },
+      "evidence": ["ROUND4_RESULTS.md"],
+      "labTests": [68, 69]
+    },
+    {
+      "id": "options-skew",
+      "name": "Options skew (without adequate data)",
+      "status": "BLOCKED",
+      "engine9": true,
+      "fingerprint": {
+        "indicators": ["Deribit options skew / implied-vol skew series"],
+        "lookback": "n/a — no usable historical series exists",
+        "universe": "BTC/ETH options",
+        "shape": "trade the skew signal",
+        "costs": "n/a",
+        "holding": "n/a",
+        "notes": "CLOSED as a scope, not as a failed backtest: Deribit API re-check empty + HuggingFace zero datasets — no free historical skew series. No counted lab tests. A reintroduction must first evidence the data, then pass the gate."
+      },
+      "match": { "ids": ["options-skew", "options_skew"], "params": [], "groups": [["options", "skew"], ["option", "skew"]] },
+      "evidence": ["ROUND7_RESULTS.md", "ROUND15_RESULTS.md"],
+      "labTests": []
+    },
+    {
+      "id": "walkforward-ml",
+      "name": "Walk-forward machine learning (self-learning)",
+      "status": "BLOCKED",
+      "engine9": false,
+      "fingerprint": {
+        "indicators": ["walk-forward ML model (HistGradientBoosting) on price-derived features, weekly retrain"],
+        "lookback": "weekly, long/flat",
+        "universe": "multi-coin crypto universe",
+        "shape": "model predicts next-week direction; long when predicted up, flat otherwise",
+        "costs": "80bps round trip",
+        "holding": "1 week",
+        "notes": "Lab-derived family (not Engine 9): test #115 only. The model learned nothing — OOS accuracy 0.508, ROC AUC 0.501, a coin flip — and lost more than the random control (-76.74% net vs -67.86% median)."
+      },
+      "match": { "ids": ["walkforward-ml", "walk-forward-ml"], "params": [], "groups": [["walk-forward"], ["walk forward", "machine learning"], ["histgradientboosting"], ["gradient boosting"]] },
+      "evidence": ["~/workspace/quant-lab/RESULTS_R115.md"],
+      "labTests": [115]
+    },
+    {
+      "id": "dip-buying-mean-reversion",
+      "name": "Dip-buying mean reversion with volatility filter",
+      "status": "BLOCKED",
+      "engine9": false,
+      "fingerprint": {
+        "indicators": ["sharp sell-off dip (5% or 8% drop) entered only when realised volatility is falling"],
+        "lookback": "4h bars",
+        "universe": "BTC/ETH",
+        "shape": "buy the dip; exit on bounce / stop",
+        "costs": "80bps round trip",
+        "holding": "short-horizon mean reversion",
+        "notes": "Lab-derived family (not Engine 9): round 8 only. The one mean-reversion shape not yet tested before round 8; closest F3 edge +14.3pp vs 21.8pp noise, +$251 net, p=0.33, but only 21 OOS trades (<30) — not a near-miss."
+      },
+      "match": { "ids": ["dip-buying", "dip_buying"], "params": [], "groups": [["dip", "buy"], ["dip-buying"], ["buy the dip"], ["buy-the-dip"]] },
+      "evidence": ["ROUND8_RESULTS.md"],
+      "labTests": [83, 84, 85]
+    }
+  ],
+  "labFailures": [
+    { "test": 1, "round": "1-2", "variant": "Top-3 OOS run #1 of the 21-variant validated-trend search", "family": "trend-4h-btc-eth", "universe": "BTC/ETH 4h", "rule": "21 variants (SMA Trend, Donchian Breakout, RSI Mean Reversion, Vol-Target Trend, Pullback in Trend) ranked in-sample; top 3 run once out-of-sample", "source": "EDGE_RESEARCH.md", "note": "Individual variant identities of the three counted OOS runs are not recorded in the surviving docs — flagged, not invented. See also VALIDATED_TREND_RESULTS.md (V1-V4, 12 OOS rows, 0 pass, n=1-9)." },
+    { "test": 2, "round": "1-2", "variant": "Top-3 OOS run #2 of the 21-variant validated-trend search", "family": "trend-4h-btc-eth", "universe": "BTC/ETH 4h", "rule": "As test 1", "source": "EDGE_RESEARCH.md", "note": "As test 1." },
+    { "test": 3, "round": "1-2", "variant": "Top-3 OOS run #3 of the 21-variant validated-trend search", "family": "trend-4h-btc-eth", "universe": "BTC/ETH 4h", "rule": "As test 1", "source": "EDGE_RESEARCH.md", "note": "As test 1." },
+    { "test": 4, "round": 3, "variant": "F1 BTC funding carry thr=0", "family": "funding-carry", "universe": "BTC perps", "rule": "Collect funding, price leg unhedged, 20bps", "source": "ROUND3_RESULTS.md / FUNDING_CARRY_RESULTS.md", "oos": { "n": 535, "edgePp": 0.0, "p": 1.0, "net": -18405 } },
+    { "test": 5, "round": 3, "variant": "F2 BTC funding carry thr=0.0001", "family": "funding-carry", "universe": "BTC perps", "rule": "As F1, funding threshold 0.0001", "source": "ROUND3_RESULTS.md / FUNDING_CARRY_RESULTS.md", "oos": { "n": 60, "edgePp": 11.7, "p": 0.1982, "net": -1846 } },
+    { "test": 6, "round": 3, "variant": "F3 ETH funding carry thr=0", "family": "funding-carry", "universe": "ETH perps", "rule": "As F1 on ETH", "source": "ROUND3_RESULTS.md / FUNDING_CARRY_RESULTS.md", "oos": { "n": 597, "edgePp": 4.7, "p": 0.1047, "net": -15671 } },
+    { "test": 7, "round": 3, "variant": "F4 ETH funding carry thr=0.0001", "family": "funding-carry", "universe": "ETH perps", "rule": "As F2 on ETH", "source": "ROUND3_RESULTS.md / FUNDING_CARRY_RESULTS.md", "oos": { "n": 66, "edgePp": 0.0, "p": 1.0, "net": -670 } },
+    { "test": 8, "round": 3, "variant": "D1 BTC 10/30 + RSI + regime, SL 1.0x, TP 2x, hold 24 @20bps", "family": "trend-4h-btc-eth", "universe": "BTC 4h", "rule": "Round-2 D1 re-run at 20bps; also run at 80bps in round 2 (VALIDATED_TREND_LONG_HISTORY.md: n=105, edge -2.2pp, p=0.7314) — failed at both costs", "source": "ROUND3_RESULTS.md / ROUND3_CHEAP_DONCHIAN_RESULTS.md", "oos": { "n": 105, "edgePp": -2.2, "p": 0.7314, "net": -2474 } },
+    { "test": 9, "round": 3, "variant": "D2 BTC SL 1.5x, TP 2x, hold 48 @20bps", "family": "trend-4h-btc-eth", "universe": "BTC 4h", "rule": "Round-2 D2 re-run at 20bps; 80bps round-2 run also failed (n=102, edge +1.8pp, p=0.7883)", "source": "ROUND3_RESULTS.md / ROUND3_CHEAP_DONCHIAN_RESULTS.md", "oos": { "n": 102, "edgePp": 1.8, "p": 0.7926, "net": 314 } },
+    { "test": 10, "round": 3, "variant": "D3 BTC SL 2.0x, TP 2x, hold 96 @20bps", "family": "trend-4h-btc-eth", "universe": "BTC 4h", "rule": "Round-2 D3 re-run at 20bps; 80bps round-2 run also failed (n=89, edge +8.6pp, p=0.2324)", "source": "ROUND3_RESULTS.md / ROUND3_CHEAP_DONCHIAN_RESULTS.md", "oos": { "n": 89, "edgePp": 8.6, "p": 0.2338, "net": 1329 } },
+    { "test": 11, "round": 3, "variant": "D4 BTC SL 1.5x, TP 2x, hold 48, no regime @20bps", "family": "trend-4h-btc-eth", "universe": "BTC 4h", "rule": "Round-2 D4 re-run at 20bps; 80bps round-2 run also failed (n=206, edge -3.0pp, p=0.5304)", "source": "ROUND3_RESULTS.md / ROUND3_CHEAP_DONCHIAN_RESULTS.md", "oos": { "n": 206, "edgePp": -2.0, "p": 0.6717, "net": -2302 } },
+    { "test": 12, "round": 3, "variant": "D5 BTC 5/20, no regime, SL 1.0x, TP 2x, hold 24 @20bps", "family": "trend-4h-btc-eth", "universe": "BTC 4h", "rule": "Round-2 D5 re-run at 20bps; 80bps round-2 run also failed (n=307, edge +1.5pp, p=0.6921)", "source": "ROUND3_RESULTS.md / ROUND3_CHEAP_DONCHIAN_RESULTS.md", "oos": { "n": 307, "edgePp": 0.9, "p": 0.8231, "net": -3808 } },
+    { "test": 13, "round": 3, "variant": "D6 BTC 5/20, no regime, SL 1.5x, TP 2x, hold 48 @20bps", "family": "trend-4h-btc-eth", "universe": "BTC 4h", "rule": "Round-2 D6 re-run at 20bps; 80bps round-2 run also failed (n=239, edge -1.5pp, p=0.7310)", "source": "ROUND3_RESULTS.md / ROUND3_CHEAP_DONCHIAN_RESULTS.md", "oos": { "n": 239, "edgePp": -2.0, "p": 0.6505, "net": -765 } },
+    { "test": 14, "round": 3, "variant": "D1 ETH 10/30 + RSI + regime, SL 1.0x, TP 2x, hold 24 @20bps", "family": "trend-4h-btc-eth", "universe": "ETH 4h", "rule": "Round-2 D1 re-run at 20bps; 80bps round-2 run also failed (n=108, edge +2.5pp, p=0.7016)", "source": "ROUND3_RESULTS.md / ROUND3_CHEAP_DONCHIAN_RESULTS.md", "oos": { "n": 108, "edgePp": 2.5, "p": 0.7016, "net": -667 } },
+    { "test": 15, "round": 3, "variant": "D2 ETH SL 1.5x, TP 2x, hold 48 @20bps", "family": "trend-4h-btc-eth", "universe": "ETH 4h", "rule": "Round-2 D2 re-run at 20bps; 80bps round-2 run also failed (n=101, edge -3.2pp, p=0.6415)", "source": "ROUND3_RESULTS.md / ROUND3_CHEAP_DONCHIAN_RESULTS.md", "oos": { "n": 101, "edgePp": -3.2, "p": 0.6415, "net": -910 } },
+    { "test": 16, "round": 3, "variant": "D3 ETH SL 2.0x, TP 2x, hold 96 @20bps", "family": "trend-4h-btc-eth", "universe": "ETH 4h", "rule": "Round-2 D3 re-run at 20bps; 80bps round-2 run also failed (n=93, edge +5.2pp, p=0.4708)", "source": "ROUND3_RESULTS.md / ROUND3_CHEAP_DONCHIAN_RESULTS.md", "oos": { "n": 93, "edgePp": 5.2, "p": 0.4708, "net": 1849 } },
+    { "test": 17, "round": 3, "variant": "D4 ETH SL 1.5x, TP 2x, hold 48, no regime @20bps", "family": "trend-4h-btc-eth", "universe": "ETH 4h", "rule": "Round-2 D4 re-run at 20bps; 80bps round-2 run also failed (n=208, edge +2.8pp, p=0.5555)", "source": "ROUND3_RESULTS.md / ROUND3_CHEAP_DONCHIAN_RESULTS.md", "oos": { "n": 208, "edgePp": 2.8, "p": 0.5555, "net": -1872 } },
+    { "test": 18, "round": 3, "variant": "D5 ETH 5/20, no regime, SL 1.0x, TP 2x, hold 24 @20bps", "family": "trend-4h-btc-eth", "universe": "ETH 4h", "rule": "Round-2 D5 re-run at 20bps; 80bps round-2 run also failed (n=298, edge +1.7pp, p=0.6512)", "source": "ROUND3_RESULTS.md / ROUND3_CHEAP_DONCHIAN_RESULTS.md", "oos": { "n": 298, "edgePp": 1.7, "p": 0.6512, "net": -5367 } },
+    { "test": 19, "round": 3, "variant": "D6 ETH 5/20, no regime, SL 1.5x, TP 2x, hold 48 @20bps", "family": "trend-4h-btc-eth", "universe": "ETH 4h", "rule": "Round-2 D6 re-run at 20bps; 80bps round-2 run also failed (n=225, edge +1.4pp, p=0.7559)", "source": "ROUND3_RESULTS.md / ROUND3_CHEAP_DONCHIAN_RESULTS.md", "oos": { "n": 225, "edgePp": 0.9, "p": 0.8361, "net": -2253 } },
+    { "test": 20, "round": 3, "variant": "S1 BTC/ETH ratio mean-reversion 10/30, no regime, SL 1.5x, TP 2x, hold 48 @20bps", "family": "cointegration-pairs", "universe": "BTC/ETH spread 4h", "rule": "Round-2 S1 re-run at 20bps (spread cost 40bps); 80bps round-2 run also failed (n=150, edge -2.7pp, p=0.6007)", "source": "ROUND3_RESULTS.md / ROUND3_CHEAP_DONCHIAN_RESULTS.md", "oos": { "n": 150, "edgePp": -3.8, "p": 0.4869, "net": -4735 } },
+    { "test": 21, "round": 3, "variant": "BTC H1 daily trend", "family": "trend-4h-btc-eth", "universe": "BTC daily", "rule": "Longer-horizon trend on daily bars", "source": "ROUND3_RESULTS.md / ROUND3_LONGER_HORIZONS_RESULTS.md", "oos": { "n": 12, "edgePp": 0.0, "p": 1.0, "net": -914 }, "note": "Fails the n>=30 leg (12 OOS trades)." },
+    { "test": 22, "round": 3, "variant": "BTC H2 daily trend", "family": "trend-4h-btc-eth", "universe": "BTC daily", "rule": "Longer-horizon trend on daily bars", "source": "ROUND3_RESULTS.md / ROUND3_LONGER_HORIZONS_RESULTS.md", "oos": { "n": 12, "edgePp": -25.0, "p": 0.2059, "net": -509 }, "note": "Fails the n>=30 leg." },
+    { "test": 23, "round": 3, "variant": "BTC H3 daily trend", "family": "trend-4h-btc-eth", "universe": "BTC daily", "rule": "Longer-horizon trend on daily bars", "source": "ROUND3_RESULTS.md / ROUND3_LONGER_HORIZONS_RESULTS.md", "oos": { "n": 10, "edgePp": -4.4, "p": 0.8447, "net": 71 }, "note": "Fails the n>=30 leg." },
+    { "test": 24, "round": 3, "variant": "BTC W1 weekly trend", "family": "trend-4h-btc-eth", "universe": "BTC weekly", "rule": "Weekly trend; regime gate labels 354/373 weekly bars HIGH_VOL (ATR% 11% vs 5% threshold), so zero trades", "source": "ROUND3_RESULTS.md / ROUND3_LONGER_HORIZONS_RESULTS.md", "oos": { "n": 0, "edgePp": null, "p": 1.0, "net": 0 }, "note": "Uninformative, not negative — the filter, not the signal, produced zero. Retested properly in round 4 (tests 36-41)." },
+    { "test": 25, "round": 3, "variant": "BTC W2 weekly trend", "family": "trend-4h-btc-eth", "universe": "BTC weekly", "rule": "As test 24", "source": "ROUND3_RESULTS.md / ROUND3_LONGER_HORIZONS_RESULTS.md", "oos": { "n": 0, "edgePp": null, "p": 1.0, "net": 0 }, "note": "As test 24." },
+    { "test": 26, "round": 3, "variant": "BTC W3 weekly trend", "family": "trend-4h-btc-eth", "universe": "BTC weekly", "rule": "As test 24", "source": "ROUND3_RESULTS.md / ROUND3_LONGER_HORIZONS_RESULTS.md", "oos": { "n": 0, "edgePp": null, "p": 1.0, "net": 0 }, "note": "As test 24." },
+    { "test": 27, "round": 3, "variant": "ETH H1 daily trend", "family": "trend-4h-btc-eth", "universe": "ETH daily", "rule": "Longer-horizon trend on daily bars", "source": "ROUND3_RESULTS.md / ROUND3_LONGER_HORIZONS_RESULTS.md", "oos": { "n": 16, "edgePp": -12.5, "p": 0.476, "net": -153 }, "note": "Fails the n>=30 leg." },
+    { "test": 28, "round": 3, "variant": "ETH H2 daily trend", "family": "trend-4h-btc-eth", "universe": "ETH daily", "rule": "Longer-horizon trend on daily bars", "source": "ROUND3_RESULTS.md / ROUND3_LONGER_HORIZONS_RESULTS.md", "oos": { "n": 16, "edgePp": -18.8, "p": 0.2879, "net": -35 }, "note": "Fails the n>=30 leg." },
+    { "test": 29, "round": 3, "variant": "ETH H3 daily trend", "family": "trend-4h-btc-eth", "universe": "ETH daily", "rule": "Longer-horizon trend on daily bars", "source": "ROUND3_RESULTS.md / ROUND3_LONGER_HORIZONS_RESULTS.md", "oos": { "n": 16, "edgePp": -5.4, "p": 0.7651, "net": 23 }, "note": "Fails the n>=30 leg." },
+    { "test": 30, "round": 3, "variant": "ETH W1 weekly trend", "family": "trend-4h-btc-eth", "universe": "ETH weekly", "rule": "Weekly trend; regime gate blocks every signal (weekly ATR% 14.7%)", "source": "ROUND3_RESULTS.md / ROUND3_LONGER_HORIZONS_RESULTS.md", "oos": { "n": 0, "edgePp": null, "p": 1.0, "net": 0 }, "note": "As test 24." },
+    { "test": 31, "round": 3, "variant": "ETH W2 weekly trend", "family": "trend-4h-btc-eth", "universe": "ETH weekly", "rule": "As test 30", "source": "ROUND3_RESULTS.md / ROUND3_LONGER_HORIZONS_RESULTS.md", "oos": { "n": 0, "edgePp": null, "p": 1.0, "net": 0 }, "note": "As test 24." },
+    { "test": 32, "round": 3, "variant": "ETH W3 weekly trend", "family": "trend-4h-btc-eth", "universe": "ETH weekly", "rule": "As test 30", "source": "ROUND3_RESULTS.md / ROUND3_LONGER_HORIZONS_RESULTS.md", "oos": { "n": 0, "edgePp": null, "p": 1.0, "net": 0 }, "note": "As test 24." },
+    { "test": 33, "round": 3, "variant": "B1 BTC Donchian breakout", "family": "vol-breakout-regime-timing", "universe": "BTC 4h", "rule": "Donchian breakout, 1.5x ATR stop", "source": "ROUND3_RESULTS.md / ROUND3_CHEAP_DONCHIAN_RESULTS.md", "oos": { "n": 309, "edgePp": 0.4, "p": 0.9094, "net": -11828 } },
+    { "test": 34, "round": 3, "variant": "B2 ETH Donchian breakout", "family": "vol-breakout-regime-timing", "universe": "ETH 4h", "rule": "Donchian breakout, 1.5x ATR stop", "source": "ROUND3_RESULTS.md / ROUND3_CHEAP_DONCHIAN_RESULTS.md", "oos": { "n": 319, "edgePp": -0.2, "p": 0.9571, "net": -11692 } },
+    { "test": 35, "round": 3, "variant": "Triangular arbitrage USDC-WETH-cbBTC on Base", "family": "cross-dex-arb", "universe": "Uniswap V3 Base", "rule": "56 round trips, $1,000 flash-loan notional, 7 days", "source": "ROUND3_RESULTS.md / ARBITRAGE_RESULTS.md / ARB_PREREG.md", "oos": { "n": 56, "edgePp": null, "p": null, "net": -1.01 }, "note": "0 profitable; best net -$1.01, median -$1.88. 0 profitable at $100/$10,000 sensitivities." },
+    { "test": 36, "round": 4, "variant": "W-C1 BTC weekly 10/30 cross, no regime filter", "family": "trend-4h-btc-eth", "universe": "BTC weekly", "rule": "Weekly 10/30 crossover, regime filter removed (round-3 weekly retest, done properly)", "source": "ROUND4_RESULTS.md", "oos": { "n": 6, "edgePp": 33.3, "p": 0.22, "net": 252 }, "note": "Fails the n>=30 leg." },
+    { "test": 37, "round": 4, "variant": "W-C2 ETH weekly 10/30 cross, no regime filter", "family": "trend-4h-btc-eth", "universe": "ETH weekly", "rule": "As test 36 on ETH", "source": "ROUND4_RESULTS.md", "oos": { "n": 8, "edgePp": -12.5, "p": 0.61, "net": 47 }, "note": "Fails the n>=30 leg." },
+    { "test": 38, "round": 4, "variant": "W-M1 BTC weekly momentum, long-only, 4wk hold", "family": "momentum-rotation", "universe": "BTC weekly", "rule": "Momentum = close[i]/close[i-12]-1, rebalance every 4 weeks, full notional, entry i+1 close, time exit entry+4 weekly bars", "source": "ROUND4_RESULTS.md", "oos": { "n": 29, "edgePp": 0.9, "p": 0.95, "net": 6082 }, "note": "Fails the n>=30 leg; edge ~ 0." },
+    { "test": 39, "round": 4, "variant": "W-M2 ETH weekly momentum, long-only, 4wk hold", "family": "momentum-rotation", "universe": "ETH weekly", "rule": "As test 38 on ETH", "source": "ROUND4_RESULTS.md", "oos": { "n": 24, "edgePp": -29.2, "p": 0.13, "net": -918 }, "note": "Fails the n>=30 leg; edge negative." },
+    { "test": 40, "round": 4, "variant": "W-M3 BTC weekly momentum, long+short, 4wk hold", "family": "momentum-rotation", "universe": "BTC weekly", "rule": "Weekly momentum long+short, 4wk hold", "source": "ROUND4_RESULTS.md", "oos": { "n": 46, "edgePp": -2.2, "p": 0.83, "net": 619 }, "note": "No edge." },
+    { "test": 41, "round": 4, "variant": "W-M4 ETH weekly momentum, long+short, 4wk hold", "family": "momentum-rotation", "universe": "ETH weekly", "rule": "Weekly momentum long+short, 4wk hold", "source": "ROUND4_RESULTS.md", "oos": { "n": 46, "edgePp": -15.2, "p": 0.14, "net": -8651 }, "note": "Edge negative." },
+    { "test": 42, "round": 4, "variant": "DT-B1 Dual Thrust BTC 3d K0.4", "family": "youtube-dual-thrust", "universe": "BTC 1h", "rule": "Dual Thrust (perproom), always-in flip", "source": "ROUND4_RESULTS.md", "oos": { "n": 357, "edgePp": -12.0, "p": 0.00063, "net": -22939 }, "note": "Significantly WORSE than a coin flip." },
+    { "test": 43, "round": 4, "variant": "DT-B2 Dual Thrust BTC 3d K0.5", "family": "youtube-dual-thrust", "universe": "BTC 1h", "rule": "Dual Thrust, always-in flip", "source": "ROUND4_RESULTS.md", "oos": { "n": 268, "edgePp": -11.6, "p": 0.0054, "net": -9459 } },
+    { "test": 44, "round": 4, "variant": "DT-B3 Dual Thrust BTC 3d K0.6", "family": "youtube-dual-thrust", "universe": "BTC 1h", "rule": "Dual Thrust, always-in flip", "source": "ROUND4_RESULTS.md", "oos": { "n": 202, "edgePp": -11.4, "p": 0.018, "net": -6952 } },
+    { "test": 45, "round": 4, "variant": "DT-B4 Dual Thrust BTC 4d K0.4", "family": "youtube-dual-thrust", "universe": "BTC 1h", "rule": "Dual Thrust, always-in flip", "source": "ROUND4_RESULTS.md", "oos": { "n": 286, "edgePp": -12.9, "p": 0.0013, "net": -16406 } },
+    { "test": 46, "round": 4, "variant": "DT-B5 Dual Thrust BTC 4d K0.5", "family": "youtube-dual-thrust", "universe": "BTC 1h", "rule": "Dual Thrust, always-in flip", "source": "ROUND4_RESULTS.md", "oos": { "n": 206, "edgePp": -7.8, "p": 0.1, "net": -4005 } },
+    { "test": 47, "round": 4, "variant": "DT-B6 Dual Thrust BTC 4d K0.6", "family": "youtube-dual-thrust", "universe": "BTC 1h", "rule": "Dual Thrust, always-in flip", "source": "ROUND4_RESULTS.md", "oos": { "n": 156, "edgePp": -7.7, "p": 0.16, "net": -4401 } },
+    { "test": 48, "round": 4, "variant": "DT-B7 Dual Thrust BTC 5d K0.4", "family": "youtube-dual-thrust", "universe": "BTC 1h", "rule": "Dual Thrust, always-in flip", "source": "ROUND4_RESULTS.md", "oos": { "n": 236, "edgePp": -6.8, "p": 0.12, "net": -6478 } },
+    { "test": 49, "round": 4, "variant": "DT-B8 Dual Thrust BTC 5d K0.5", "family": "youtube-dual-thrust", "universe": "BTC 1h", "rule": "Dual Thrust, always-in flip", "source": "ROUND4_RESULTS.md", "oos": { "n": 166, "edgePp": 0.6, "p": 0.91, "net": -3013 }, "note": "Edge ~ 0, loses money." },
+    { "test": 50, "round": 4, "variant": "DT-B9 Dual Thrust BTC 5d K0.6", "family": "youtube-dual-thrust", "universe": "BTC 1h", "rule": "Dual Thrust, always-in flip", "source": "ROUND4_RESULTS.md", "oos": { "n": 118, "edgePp": -11.0, "p": 0.085, "net": -956 } },
+    { "test": 51, "round": 4, "variant": "DT-E1 Dual Thrust ETH 4d K0.5", "family": "youtube-dual-thrust", "universe": "ETH 1h", "rule": "Dual Thrust, always-in flip", "source": "ROUND4_RESULTS.md", "oos": { "n": 226, "edgePp": -13.7, "p": 0.0026, "net": -14493 } },
+    { "test": 52, "round": 4, "variant": "TS-B1 TradeSmart Supertrend BTC 2h long-only", "family": "youtube-dual-thrust", "universe": "BTC 2h", "rule": "Supertrend as taught, long-only", "source": "ROUND4_RESULTS.md", "oos": { "n": 135, "edgePp": -4.4, "p": 0.49, "net": -3061 } },
+    { "test": 53, "round": 4, "variant": "TS-E1 TradeSmart Supertrend ETH 2h long-only", "family": "youtube-dual-thrust", "universe": "ETH 2h", "rule": "Supertrend as taught, long-only", "source": "ROUND4_RESULTS.md", "oos": { "n": 136, "edgePp": 0.3, "p": 0.96, "net": -3738 } },
+    { "test": 54, "round": 4, "variant": "QT-B4 QuantTactics RSI momentum BTC 4h long-only", "family": "youtube-dual-thrust", "universe": "BTC 4h", "rule": "RSI momentum as taught, long-only", "source": "ROUND4_RESULTS.md", "oos": { "n": 72, "edgePp": -0.6, "p": 0.94, "net": 3847 }, "note": "No edge; the control makes more." },
+    { "test": 55, "round": 4, "variant": "QT-E4 QuantTactics RSI momentum ETH 4h long-only", "family": "youtube-dual-thrust", "universe": "ETH 4h", "rule": "RSI momentum as taught, long-only", "source": "ROUND4_RESULTS.md", "oos": { "n": 76, "edgePp": -2.0, "p": 0.76, "net": 5052 } },
+    { "test": 56, "round": 4, "variant": "QT-B6 QuantTactics RSI momentum BTC 6h long-only", "family": "youtube-dual-thrust", "universe": "BTC 6h", "rule": "RSI momentum as taught, long-only", "source": "ROUND4_RESULTS.md", "oos": { "n": 43, "edgePp": 1.1, "p": 0.9, "net": 5200 }, "note": "Edge is noise." },
+    { "test": 57, "round": 4, "variant": "QT-E6 QuantTactics RSI momentum ETH 6h long-only", "family": "youtube-dual-thrust", "universe": "ETH 6h", "rule": "RSI momentum as taught, long-only", "source": "ROUND4_RESULTS.md", "oos": { "n": 52, "edgePp": -0.9, "p": 0.91, "net": 2909 } },
+    { "test": 58, "round": 4, "variant": "DO-B-LO Donchian BTC long-only 4h", "family": "vol-breakout-regime-timing", "universe": "BTC 4h", "rule": "Donchian breakout, long-only", "source": "ROUND4_RESULTS.md", "oos": { "n": 187, "edgePp": -0.2, "p": 0.97, "net": -5376 } },
+    { "test": 59, "round": 4, "variant": "DO-B-LS Donchian BTC long+short 4h", "family": "vol-breakout-regime-timing", "universe": "BTC 4h", "rule": "Donchian breakout, long+short", "source": "ROUND4_RESULTS.md", "oos": { "n": 351, "edgePp": 2.6, "p": 0.42, "net": -20629 } },
+    { "test": 60, "round": 4, "variant": "DO-E-LO Donchian ETH long-only 4h", "family": "vol-breakout-regime-timing", "universe": "ETH 4h", "rule": "Donchian breakout, long-only", "source": "ROUND4_RESULTS.md", "oos": { "n": 190, "edgePp": 1.5, "p": 0.75, "net": -14913 } },
+    { "test": 61, "round": 4, "variant": "DO-E-LS Donchian ETH long+short 4h", "family": "vol-breakout-regime-timing", "universe": "ETH 4h", "rule": "Donchian breakout, long+short", "source": "ROUND4_RESULTS.md", "oos": { "n": 347, "edgePp": -1.7, "p": 0.6, "net": -24024 } },
+    { "test": 62, "round": 4, "variant": "DO-P-LO Donchian BTC+ETH pooled long-only 4h", "family": "vol-breakout-regime-timing", "universe": "BTC+ETH pooled 4h", "rule": "Donchian breakout, pooled, long-only", "source": "ROUND4_RESULTS.md", "oos": { "n": 377, "edgePp": 0.6, "p": 0.87, "net": -20289 } },
+    { "test": 63, "round": 4, "variant": "DO-P-LS Donchian BTC+ETH pooled long+short 4h", "family": "vol-breakout-regime-timing", "universe": "BTC+ETH pooled 4h", "rule": "Donchian breakout, pooled, long+short", "source": "ROUND4_RESULTS.md", "oos": { "n": 698, "edgePp": 0.6, "p": 0.78, "net": -44653 } },
+    { "test": 64, "round": 4, "variant": "BO-P BTC 20-bar breakout pooled daily long-only", "family": "vol-breakout-regime-timing", "universe": "BTC+ETH+SOL daily pooled", "rule": "20-bar breakout, long-only", "source": "ROUND4_RESULTS.md", "oos": { "n": 43, "edgePp": -2.6, "p": 0.82, "net": 45064 }, "note": "No edge; control makes more." },
+    { "test": 65, "round": 4, "variant": "M1 meme trend SMA(20) cross + 14d ret>0, ATR stop, 1% risk, pooled 5 memes, daily", "family": "meme-rotation", "universe": "pooled memes daily", "rule": "Meme trend", "source": "ROUND4_RESULTS.md", "oos": { "n": 129, "edgePp": -1.1, "p": 0.87, "net": 4083 }, "note": "No edge." },
+    { "test": 66, "round": 4, "variant": "M2 meme fade 7d ret <= -25%, exit 7d or -10%/+10%, pooled 5 memes, daily", "family": "meme-rotation", "universe": "pooled memes daily", "rule": "Meme fade", "source": "ROUND4_RESULTS.md", "oos": { "n": 35, "edgePp": 2.9, "p": 0.83, "net": 6029 }, "note": "Edge is noise (n=35)." },
+    { "test": 67, "round": 4, "variant": "M3 weekly meme momentum rotation vs BTC", "family": "meme-rotation", "universe": "memes vs BTC weekly", "rule": "Pick best prior-4-week return each week, hold 1 week, P&L vs BTC", "source": "ROUND4_RESULTS.md", "oos": { "n": 186, "edgePp": 0.0, "p": 1.0, "net": -18310 }, "note": "n is weeks; loses outright vs BTC." },
+    { "test": 68, "round": 4, "variant": "PM-F1 buy favourite 80-97c, 7d out", "family": "prediction-markets", "universe": "Polymarket", "rule": "Favourite-longshot bias: buy favourite", "source": "ROUND4_RESULTS.md", "oos": { "n": 5806, "edgePp": 36.14, "p": null, "net": -302.94 }, "note": "Loses money even before costs (gross net -$239.95)." },
+    { "test": 69, "round": 4, "variant": "PM-F2 fade extreme longshots (YES <= 5c, buy NO), 7d out", "family": "prediction-markets", "universe": "Polymarket", "rule": "Fade extreme longshots", "source": "ROUND4_RESULTS.md", "oos": { "n": 8986, "edgePp": 48.64, "p": null, "net": -81.83 }, "note": "Fails under the refined gate — 'passes' the letter only because the control loses catastrophically; gross net -$31.76." },
+    { "test": 70, "round": 6, "variant": "A1 cross-sectional momentum rotation", "family": "momentum-rotation", "universe": "multi-coin", "rule": "Cross-sectional momentum, control = 200 random portfolios", "source": "ROUND6_RESULTS.md", "oos": { "n": 417, "edgePp": null, "p": 0.9602, "net": -9642.95 }, "note": "OOS -$9,642.95 vs random mean -$4,686.69." },
+    { "test": 71, "round": 6, "variant": "A2 cross-sectional momentum rotation (variant 2)", "family": "momentum-rotation", "universe": "multi-coin", "rule": "Cross-sectional momentum, control = 200 random portfolios", "source": "ROUND6_RESULTS.md", "oos": { "n": 834, "edgePp": null, "p": 0.995, "net": -7970.65 }, "note": "OOS -$7,970.65 vs random mean -$1,382.41." },
+    { "test": 72, "round": 6, "variant": "B1 cointegration pairs BTC/ETH", "family": "cointegration-pairs", "universe": "BTC/ETH", "rule": "Cointegration pairs, estimated hedge ratio, half-life exits", "source": "ROUND6_RESULTS.md", "oos": { "n": 88, "edgePp": -6.8, "p": 0.2887, "net": -1336.45 }, "note": "Fails ADF cointegration (t=-2.16 vs 5% crit -2.86)." },
+    { "test": 73, "round": 6, "variant": "B2 cointegration pairs BTC/ETH (variant 2)", "family": "cointegration-pairs", "universe": "BTC/ETH", "rule": "Cointegration pairs, estimated hedge ratio, half-life exits", "source": "ROUND6_RESULTS.md", "oos": { "n": 381, "edgePp": -1.3, "p": 0.3735, "net": -1238.04 }, "note": "Fails ADF cointegration (t=-1.84 vs 5% crit -2.86)." },
+    { "test": 74, "round": 6, "variant": "C1-BTC volatility-expansion breakout", "family": "vol-breakout-regime-timing", "universe": "BTC 4h", "rule": "ATR > 1.5x ATR[i-20] + close above 24-bar Donchian high; time exit 12 bars, stop 2x ATR, 1% risk", "source": "ROUND6_RESULTS.md", "oos": { "n": 36, "edgePp": -6.0, "p": 0.5975, "net": 259.51 }, "note": "Round-6 closest miss; re-run at 20bps in round 7 (tests 76-77), still fails." },
+    { "test": 75, "round": 6, "variant": "C2-ETH volatility-expansion breakout", "family": "vol-breakout-regime-timing", "universe": "ETH 4h", "rule": "As test 74 on ETH", "source": "ROUND6_RESULTS.md", "oos": { "n": 42, "edgePp": 0.8, "p": 0.9361, "net": -507.18 }, "note": "Re-run at 20bps in round 7 (tests 78-79), still fails." },
+    { "test": 76, "round": 7, "variant": "C1-BTC@20 vol-expansion breakout at evidenced 20bps", "family": "vol-breakout-regime-timing", "universe": "BTC 4h", "rule": "Exact round-6 C1 rules, cost 20bps (Binance VIP-0 spot fee, documented)", "source": "ROUND7_RESULTS.md / ROUND7_PREREG.md", "oos": { "n": 36, "edgePp": 4.4, "p": 0.6952, "net": 996.69 }, "note": "Edge +4.4pp vs 16.7pp noise — does not clear the gate even at 20bps." },
+    { "test": 77, "round": 7, "variant": "C1-BTC@80 vol-expansion breakout at 80bps (reproduction check)", "family": "vol-breakout-regime-timing", "universe": "BTC 4h", "rule": "Exact round-6 C1 rules at 80bps; must reproduce round-6 numbers exactly (it does: n=36, +$259.51)", "source": "ROUND7_RESULTS.md / ROUND7_PREREG.md", "oos": { "n": 36, "edgePp": -6.0, "p": 0.5975, "net": 259.51 }, "note": "Counted as a test per the round-7 prereg ('7 tests total')." },
+    { "test": 78, "round": 7, "variant": "C2-ETH@20 vol-expansion breakout at evidenced 20bps", "family": "vol-breakout-regime-timing", "universe": "ETH 4h", "rule": "Exact round-6 C2 rules, cost 20bps", "source": "ROUND7_RESULTS.md / ROUND7_PREREG.md", "oos": { "n": 42, "edgePp": -11.9, "p": 0.2685, "net": 158.74 } },
+    { "test": 79, "round": 7, "variant": "C2-ETH@80 vol-expansion breakout at 80bps (reproduction check)", "family": "vol-breakout-regime-timing", "universe": "ETH 4h", "rule": "Exact round-6 C2 rules at 80bps; reproduces round-6 numbers exactly", "source": "ROUND7_RESULTS.md / ROUND7_PREREG.md", "oos": { "n": 42, "edgePp": 0.8, "p": 0.9361, "net": -507.18 }, "note": "Counted as a test per the round-7 prereg." },
+    { "test": 80, "round": 7, "variant": "D1 Coinbase premium continuation BTC 4h", "family": "coinbase-premium", "universe": "BTC 4h", "rule": "Premium z (180-bar) >= +2 long / <= -2 short; time exit 12 bars, stop 2x ATR, 1% risk, 80bps", "source": "ROUND7_RESULTS.md / ROUND7_PREREG.md", "oos": { "n": 202, "edgePp": 2.2, "p": 0.6478, "net": -4651.83 } },
+    { "test": 81, "round": 7, "variant": "E1 weekend seasonality BTC", "family": "calendar-effects", "universe": "BTC 4h", "rule": "Long only every weekend: enter Fri 20:00 UTC close, exit Mon 00:00 UTC + 13 bars (52h hold), full capital", "source": "ROUND7_RESULTS.md / ROUND7_PREREG.md", "oos": { "n": 186, "edgePp": -1.6, "p": 0.7514, "net": -13045.42 } },
+    { "test": 82, "round": 7, "variant": "E2 weekend seasonality ETH", "family": "calendar-effects", "universe": "ETH 4h", "rule": "As test 81 on ETH", "source": "ROUND7_RESULTS.md / ROUND7_PREREG.md", "oos": { "n": 186, "edgePp": 4.3, "p": 0.4028, "net": -14128.23 } },
+    { "test": 83, "round": 8, "variant": "F1 BTC dip-buying 5% dip, vol filter", "family": "dip-buying-mean-reversion", "universe": "BTC 4h", "rule": "Buy sharp sell-off only when realised vol is falling", "source": "ROUND8_RESULTS.md", "oos": { "n": 105, "edgePp": 6.1, "p": 0.3556, "net": -3561.62 } },
+    { "test": 84, "round": 8, "variant": "F2 ETH dip-buying 5% dip, vol filter", "family": "dip-buying-mean-reversion", "universe": "ETH 4h", "rule": "Buy sharp sell-off only when realised vol is falling", "source": "ROUND8_RESULTS.md", "oos": { "n": 214, "edgePp": -6.6, "p": 0.1648, "net": -8852.88 } },
+    { "test": 85, "round": 8, "variant": "F3 BTC dip-buying 8% deep dip, vol filter", "family": "dip-buying-mean-reversion", "universe": "BTC 4h", "rule": "Buy deep dip only when realised vol is falling", "source": "ROUND8_RESULTS.md", "oos": { "n": 21, "edgePp": 14.3, "p": 0.334, "net": 251.06 }, "note": "Closest of the round; only 21 OOS trades (<30) — not a near-miss." },
+    { "test": 86, "round": 9, "variant": "G1 BTC 20-bar breakout long-only in low-vol regime", "family": "vol-breakout-regime-timing", "universe": "BTC 4h", "rule": "Regime filter tested in isolation: breakout long only when vol is low", "source": "ROUND9_RESULTS.md", "oos": { "n": 109, "edgePp": 2.2, "p": 0.7316, "net": -1355.44 }, "note": "WEAK NEAR-MISS by the pre-registered definition (edge within half noise + positive P&L edge). Still lost money." },
+    { "test": 87, "round": 9, "variant": "G2 ETH 20-bar breakout long-only in low-vol regime", "family": "vol-breakout-regime-timing", "universe": "ETH 4h", "rule": "As test 86 on ETH", "source": "ROUND9_RESULTS.md", "oos": { "n": 104, "edgePp": -9.4, "p": 0.153, "net": -3381.38 } },
+    { "test": 88, "round": 9, "variant": "G3 BTC 20-bar breakout in high-vol regime (contrast)", "family": "vol-breakout-regime-timing", "universe": "BTC 4h", "rule": "Same breakout in the high-vol regime, as a contrast", "source": "ROUND9_RESULTS.md", "oos": { "n": 76, "edgePp": -3.6, "p": 0.6461, "net": -1241.71 } },
+    { "test": 89, "round": 10, "variant": "H1 BTC Coinbase premium mean-reversion |z|>=2", "family": "coinbase-premium", "universe": "BTC 4h", "rule": "Fade the premium (reversed direction vs round-7 D1)", "source": "ROUND10_RESULTS.md", "oos": { "n": 213, "edgePp": 2.5, "p": 0.5834, "net": -7473.64 }, "note": "WEAK NEAR-MISS. Still lost money." },
+    { "test": 90, "round": 10, "variant": "H2 ETH Coinbase premium mean-reversion |z|>=2", "family": "coinbase-premium", "universe": "ETH 4h", "rule": "Fade the premium", "source": "ROUND10_RESULTS.md", "oos": { "n": 240, "edgePp": 1.3, "p": 0.7597, "net": -6742.48 } },
+    { "test": 91, "round": 10, "variant": "H3 BTC Coinbase premium mean-reversion |z|>=3", "family": "coinbase-premium", "universe": "BTC 4h", "rule": "Fade the premium, stricter threshold", "source": "ROUND10_RESULTS.md", "oos": { "n": 81, "edgePp": 4.2, "p": 0.5717, "net": -3421.69 }, "note": "Largest edge of the round (+4.2pp) but lost vs its control." },
+    { "test": 92, "round": 11, "variant": "I1 BTC taker-flow imbalance W6/Z1.5", "family": "taker-flow", "universe": "BTC 1h", "rule": "1h buy-share z, window 6, threshold 1.5, 20bps", "source": "ROUND11_RESULTS.md", "oos": { "n": 102, "edgePp": -2.9, "p": 0.6066, "net": -208.8 } },
+    { "test": 93, "round": 11, "variant": "I2 SOL taker-flow imbalance W6/Z1.5", "family": "taker-flow", "universe": "SOL 1h", "rule": "1h buy-share z, window 6, threshold 1.5, 20bps", "source": "ROUND11_RESULTS.md", "oos": { "n": 99, "edgePp": 4.0, "p": 0.5465, "net": -143.03 }, "note": "WEAK NEAR-MISS. Still lost money." },
+    { "test": 94, "round": 11, "variant": "I3 BTC taker-flow imbalance W24/Z1.0", "family": "taker-flow", "universe": "BTC 1h", "rule": "1h buy-share z, window 24, threshold 1.0, 20bps", "source": "ROUND11_RESULTS.md", "oos": { "n": 133, "edgePp": -6.8, "p": 0.161, "net": -304.47 } },
+    { "test": 95, "round": 12, "variant": "E1 BTC FOMC drift 24h hold", "family": "fomc-drift", "universe": "BTC 4h", "rule": "Long at close of the 4h bar containing the 14:00 ET decision; hold 24h; 65-date Fed calendar; 20bps", "source": "ROUND12_RESULTS.md", "oos": { "n": 31, "edgePp": 3.2, "p": 0.7991, "net": -34.88 } },
+    { "test": 96, "round": 12, "variant": "E2 ETH FOMC drift 24h hold", "family": "fomc-drift", "universe": "ETH 4h", "rule": "As test 95 on ETH", "source": "ROUND12_RESULTS.md", "oos": { "n": 31, "edgePp": -16.1, "p": 0.2003, "net": -4.71 } },
+    { "test": 97, "round": 12, "variant": "E3 BTC FOMC drift 4h hold", "family": "fomc-drift", "universe": "BTC 4h", "rule": "As test 95 with a 4h hold", "source": "ROUND12_RESULTS.md", "oos": { "n": 31, "edgePp": 16.1, "p": 0.2031, "net": 75.49 }, "note": "Closest of the round; NOT a near-miss (edge > half noise band 9.0pp); in-sample contradicts (44.4% WR)." },
+    { "test": 98, "round": 13, "variant": "K1 BTC turn-of-month", "family": "calendar-effects", "universe": "BTC daily", "rule": "Long-only on the turn-of-month window, 20bps", "source": "ROUND13_RESULTS.md", "oos": { "n": 43, "edgePp": 14.0, "p": 0.1955, "net": 73.79 }, "note": "NOT a near-miss (in-sample contradicts, 46.5% WR). Re-run in round 15 (tests 104-105), still fails." },
+    { "test": 99, "round": 13, "variant": "K2 ETH turn-of-month", "family": "calendar-effects", "universe": "ETH daily", "rule": "Long-only on the turn-of-month window, 20bps", "source": "ROUND13_RESULTS.md", "oos": { "n": 43, "edgePp": 4.7, "p": 0.6661, "net": -285.39 } },
+    { "test": 100, "round": 13, "variant": "K3 BTC Friday effect", "family": "calendar-effects", "universe": "BTC daily", "rule": "Long-only on Fridays, 20bps", "source": "ROUND13_RESULTS.md", "oos": { "n": 186, "edgePp": 1.6, "p": 0.755, "net": -141.19 }, "note": "WEAK NEAR-MISS (edge within half noise + positive P&L edge) but still lost money." },
+    { "test": 101, "round": 14, "variant": "N1 BTC exchange netflow z(30d) |z|>=1.5, 1-day hold", "family": "exchange-flow", "universe": "BTC daily", "rule": "CoinMetrics daily exchange netflow z-score, 1-day hold, 20bps", "source": "ROUND14_RESULTS.md", "oos": { "n": 150, "edgePp": -2.0, "p": 0.7253, "net": -317.73 }, "note": "WEAK NEAR-MISS; still lost money, WR below coin flip (40.7% vs 42.7%)." },
+    { "test": 102, "round": 14, "variant": "N2 ETH exchange netflow z(30d) |z|>=1.5, 1-day hold", "family": "exchange-flow", "universe": "ETH daily", "rule": "As test 101 on ETH", "source": "ROUND14_RESULTS.md", "oos": { "n": 173, "edgePp": -1.2, "p": 0.8273, "net": -377.47 } },
+    { "test": 103, "round": 14, "variant": "N3 BTC exchange netflow z(30d) |z|>=1.0, 1-day hold", "family": "exchange-flow", "universe": "BTC daily", "rule": "As test 101 with a looser threshold", "source": "ROUND14_RESULTS.md", "oos": { "n": 316, "edgePp": 2.8, "p": 0.4666, "net": -845.47 } },
+    { "test": 104, "round": 15, "variant": "R1 BTC turn-of-month, new OOS window from 2022-01-01, 20bps", "family": "calendar-effects", "universe": "BTC daily", "rule": "Step-9 re-run of closest miss K1 with a different data window", "source": "ROUND15_RESULTS.md", "oos": { "n": 58, "edgePp": 5.2, "p": 0.5774, "net": -163.67 } },
+    { "test": 105, "round": 15, "variant": "R2 BTC turn-of-month, same split as K1, evidenced 15bps (BNB discount)", "family": "calendar-effects", "universe": "BTC daily", "rule": "Step-9 re-run of K1 with cheaper evidenced cost only", "source": "ROUND15_RESULTS.md", "oos": { "n": 43, "edgePp": 11.6, "p": 0.2804, "net": 95.29 }, "note": "NOT a near-miss. +$95 on 43 trades over 3.6 years. EXHAUSTION declared this round: no fresh scopes remain." },
+    { "test": 106, "round": 16, "variant": "R1 Claude rule-based fallback: top 24h gainer, 5-min hold, hourly signals, 80bps", "family": "momentum-rotation", "universe": "24-coin Binance US 5m", "rule": "Buy the top 24h gainer, hold 5 min; $10 bet; gate costs 80bps", "source": "ROUND16_RESULTS.md", "oos": { "n": 1701, "edgePp": -0.5, "p": 0.4607, "net": -142.68 }, "note": "ONE-OFF, Dan-authorized. Only 2/1,701 OOS trades profitable at Claude's exact costs (test 107)." },
+    { "test": 107, "round": 16, "variant": "R2 Claude rule-based fallback, Claude's exact cost model", "family": "momentum-rotation", "universe": "24-coin Binance US 5m", "rule": "As test 106 with Claude's exact costs (gas $0.12 + spread 8bps + slippage sqrt(10/vol24h)*150 capped)", "source": "ROUND16_RESULTS.md", "oos": { "n": 1701, "edgePp": -0.1, "p": 0.6545, "net": -512.84 } },
+    { "test": 108, "round": 16, "variant": "R3 Claude rule-based fallback, top gainer > 7% only, 80bps", "family": "momentum-rotation", "universe": "24-coin Binance US 5m", "rule": "As test 106, only trade when the top gainer's own 24h move > 7%", "source": "ROUND16_RESULTS.md", "oos": { "n": 1265, "edgePp": -1.4, "p": 0.0948, "net": -108.38 }, "note": "Smallest p in all 115 tests (0.0948) — on a NEGATIVE edge. Still a fail." },
+    { "test": 109, "round": 17, "variant": "Cross-DEX same-pair arbitrage WETH/USDC on Base", "family": "cross-dex-arb", "universe": "Uniswap V3 vs Aerodrome, Base", "rule": "$1,000 flash-loan notional, 7 days 2026-11-12 to 2026-11-18, 56 round trips", "source": "ROUND17_RESULTS.md", "oos": { "n": 56, "edgePp": null, "p": null, "net": -2.99 }, "note": "GATE FAILS — no profitable round trip. Best net -$2.99, median -$5.63, mean -$5.71. Re-run bit-identical; 2/2 independent spot-checks match exactly." },
+    { "test": 110, "round": "quant-lab R110", "variant": "Cross-sectional reversal (stat-arb), daily rebalance", "family": "momentum-rotation", "universe": "multi-coin crypto, daily", "rule": "7-day cross-sectional reversal: long losers / short winners, daily rebalance, 80bps", "source": "~/workspace/quant-lab/RESULTS_R110.md", "oos": { "n": 698, "edgePp": null, "p": 0.00000093, "net": null }, "note": "OOS Sharpe -2.95, total return -98.71%. The two-sided p 'passes' only because the mean return is significantly NEGATIVE — a losing strategy is not a pass. Prereg wording fixed from R111 on (one-sided)." },
+    { "test": 111, "round": "quant-lab R111", "variant": "Cross-sectional reversal, weekly rebalance", "family": "momentum-rotation", "universe": "multi-coin crypto, weekly", "rule": "As test 110 with weekly rebalance (isolates signal vs costs)", "source": "~/workspace/quant-lab/RESULTS_R111.md", "oos": { "n": 100, "edgePp": null, "p": 0.994, "net": null }, "note": "OOS Sharpe -1.51, total return -89.07%. Verdict: the signal itself is dead; turnover cost was not the (only) killer." },
+    { "test": 112, "round": "quant-lab R112", "variant": "Cross-sectional momentum, weekly, 7-day lookback", "family": "momentum-rotation", "universe": "multi-coin crypto, weekly", "rule": "7-day cross-sectional momentum, weekly rebalance, 80bps", "source": "~/workspace/quant-lab/RESULTS_R112.md", "oos": { "n": 100, "edgePp": null, "p": 0.7005, "net": null }, "note": "OOS Sharpe -0.32, total return -51.36%. Gross +58.25% OOS but not significant; weekly turnover kills it net. The 7-day ranking family is now closed in both directions." },
+    { "test": 113, "round": "quant-lab R113", "variant": "Cross-sectional momentum, weekly, 28-day lookback", "family": "momentum-rotation", "universe": "multi-coin crypto, weekly", "rule": "As test 112 with a 28-day lookback", "source": "~/workspace/quant-lab/RESULTS_R113.md", "oos": { "n": 100, "edgePp": null, "p": 0.632, "net": null }, "note": "OOS Sharpe -0.20, total return -47.23%. The longer lookback fixed turnover but killed the signal (gross +0.59%)." },
+    { "test": 114, "round": "quant-lab R114", "variant": "Time-series (absolute) momentum, 28-day lookback, weekly, long/flat", "family": "momentum-rotation", "universe": "multi-coin crypto, weekly", "rule": "Long when own 28-day return is positive, flat otherwise; weekly", "source": "~/workspace/quant-lab/RESULTS_R114.md", "oos": { "n": 100, "edgePp": null, "p": 0.5953, "net": null }, "note": "OOS Sharpe -0.14, total return -52.84%. Lowest cost drag of any lab test (14.8%/yr) but the gross signal is negative (-33.91%) — no edge for the cheaper holding to protect." },
+    { "test": 115, "round": "quant-lab R115", "variant": "Walk-forward machine learning (self-learning), weekly, long/flat", "family": "walkforward-ml", "universe": "multi-coin crypto, weekly", "rule": "HistGradientBoosting on price-derived features, walk-forward retrain, long/flat", "source": "~/workspace/quant-lab/RESULTS_R115.md", "oos": { "n": 100, "edgePp": null, "p": 0.8629, "net": null }, "note": "OOS accuracy 0.508, ROC AUC 0.501 — a coin flip. Net -76.74% vs random-control median -67.86%: the model actively underperformed chance." }
+  ],
+  "provenance": {
+    "validated-trend": {
+      "file": "strategies/core/validated-trend.js",
+      "verdict": "BLOCKED",
+      "matchedFamily": "trend-4h-btc-eth",
+      "decided": "2026-12-06",
+      "reasoning": [
+        "scripts/validate-validated-trend.js requires ../strategies/core/validated-trend.js directly, and its pre-registered V1 (primary) variant is the module's exact defaults: SMA 10/30, RSI(14) confirmation, regime gate BULL/BEAR only, stop 1.0x ATR(14), take-profit 2x stop, max hold 24 bars, 1% risk per trade, 80bps round-trip costs.",
+        "VALIDATED_TREND_RESULTS.md (run 2026-11-18) is the validation OF THIS MODULE: V1-V4 on BTC/ETH 4h and daily — 12 OOS rows, 0 pass, n=1-9 trades (far below the n>=30 gate leg).",
+        "VALIDATED_TREND_LONG_HISTORY.md defines D1 as 'baseline 10/30 + RSI + regime, SL 1.0x, TP 2x, hold 24' — identical to the module defaults — and D1 failed out-of-sample on BTC 4h (n=105, edge -2.2pp, p=0.7314) and ETH 4h (n=108, edge +2.5pp, p=0.7016) at 80bps, and again at 20bps in round 3 (tests 8 and 14).",
+        "The module header's claimed 'fixes' (Wilder RSI, event-based crossovers, regime filter, ATR exits, 80bps costs, causal indicators, next-bar entry) are exactly the configuration that was lab-tested and failed. They are not a new strategy; they are the tested one, sitting in the loader path. The name 'Validated Trend' is misleading: it was validated and it failed.",
+        "Parameter variants of the same shape (V2 5/20, V3 no regime filter, V4 1.5x stop; D2-D6 wider/longer/less-selective) also failed, so re-parameterising the module does not escape the block — the fingerprint match covers the parameter family, not just the defaults."
+      ],
+      "evidence": ["scripts/validate-validated-trend.js", "VALIDATED_TREND_RESULTS.md", "VALIDATED_TREND_LONG_HISTORY.md", "ROUND3_RESULTS.md", "ROUND3_CHEAP_DONCHIAN_RESULTS.md"],
+      "enforcement": "Loader rejects it at load time (never enters the strategy map) and at execute time (backstop). Recorded here so a future reader does not 'unblock' it on the strength of the name."
+    },
+    "rsi-strategy": {
+      "file": "strategies/core/rsi-strategy.js",
+      "verdict": "NOT_BLOCKED",
+      "decided": "2026-12-06",
+      "reasoning": [
+        "Standalone RSI(14) 30/70 mean-reversion: BUY when RSI < 30, SELL when RSI > 70, simple-average RSI, no crossover, no regime gate, no ATR exits, fixed 0.1-0.2 size.",
+        "The lab tested RSI only in two other shapes, neither of which matches this module: as a CONFIRMATION inside the D-family trend combination (RSI > 50 / < 50 with an SMA crossover), and as long-only RSI MOMENTUM (QuantTactics, round 4, tests 54-57). A 30/70 oversold/overbought mean-reversion on its own was never gated.",
+        "It is also the app's default bot strategy (server.js, index.html fall back to 'rsi-strategy'). Blocking it would break the running demo with no lab evidence behind the block.",
+        "Revisit if a lab round gates standalone RSI 30/70 mean-reversion and it fails — the verdict must then flip to BLOCKED with the test number cited."
+      ],
+      "evidence": ["ROUND4_RESULTS.md (QT variants — different shape, see reasoning)"]
+    },
+    "sma-crossover": {
+      "file": "strategies/core/sma-crossover.js",
+      "verdict": "NOT_BLOCKED",
+      "decided": "2026-12-06",
+      "reasoning": [
+        "Persistent-state SMA(10/30): BUY whenever short MA > long MA, SELL whenever short < long. No RSI, no regime gate, no ATR stop/target, no risk sizing — a bare component, not the tested combination.",
+        "The tested D-family combination is SMA crossover AND RSI confirmation AND regime gate AND ATR exits. This module has only the first element, so it does not match the trend-family fingerprint (all four required).",
+        "The module's own defects (persistent-state signalling instead of crossover events, simple-average RSI absent entirely) are exactly what validated-trend.js claims to fix — and the fixed version failed the gate. That does not make the unfixed component a failed family on its own.",
+        "Revisit if a lab round gates bare SMA crossover and it fails."
+      ],
+      "evidence": ["ROUND3_RESULTS.md (D-family — tested combination, see reasoning)"]
+    }
+  },
+  "nonLoaderCode": [
+    {
+      "id": "cross-dex-arb",
+      "family": "cross-dex-arb",
+      "files": ["cross-dex-arb-scanner.js", "arb-risk-engine.js", "services/ArbitrageEngine.js"],
+      "status": "BLOCKED",
+      "enforcement": "NOT covered by the strategy loader — none of these files is a loader strategy, so loader enforcement cannot apply to it. Paper-only; must not be presented as a working edge; must not be wired to live execution. The scanner/risk engine remain in the tree and are wired to the arb service (audit §6.2 yellow flag #2). Any future use needs its own gate pass and a Dan decision — this registry entry alone does not authorise it.",
+      "evidence": ["ROUND17_RESULTS.md (gate fail, 0/1)", "ROUND3_RESULTS.md (triangular arb, 0 profitable)", "ARBITRAGE_RESULTS.md", "trade-arena-phase1-audit-2026-11-30.md §6.2"]
+    }
+  ],
+  "avenuesRuledOutNotCounted": [
+    { "avenue": "Sports arbitrage", "verdict": "Real maths (1-3% margins) but AU books limit arbers within weeks; not for Trade Arena — different product, gambling.", "source": "ROUND3_RESULTS.md / SPORTS_ARBITRAGE_FEASIBILITY.md" },
+    { "avenue": "Copy trading", "verdict": "Leaderboards are survivorship-biased by construction; follower gap measured (48.48% of followers profitable vs 97.04% of leaders). Not a shortcut to an edge.", "source": "ROUND3_RESULTS.md / COPY_TRADING_FEASIBILITY.md" },
+    { "avenue": "Whale signals", "verdict": "Most flagged moves are custody/routing; whale exchange inflows have no statistically significant direct price effect (Chainalysis); any edge is gone in seconds.", "source": "ROUND3_RESULTS.md / WHALE_SIGNALS_FEASIBILITY.md" },
+    { "avenue": "Dex Gate 1 (142 trades, 12 Aug-11 Sep 2026, +A$118.56)", "verdict": "Exists only as a summary — exact rules are not in the repo, so it could not be re-tested. Reconstructing rules from a summary would be inventing a strategy. Not counted in the 115.", "source": "edge-hunt-109-tests-summary.md" }
+  ]
+}

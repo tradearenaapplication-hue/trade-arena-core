@@ -960,6 +960,27 @@ app.setMonteCarloService = (svc) => {
     app.monteCarloService = monteCarloService;
 };
 
+// Phase 5 — Super Signal Intelligence Engine (services/
+// SuperSignalService.js, audit §8.5): the central aggregation layer over
+// the 8 brief categories. There is no QuantBrain to integrate — the SSIE
+// is new, and the 5-agent voter is ONE input among the 8 (it arrives as an
+// optional agentVote inside the simulation/forecasts category, blended
+// 50/50 with Monte Carlo). Whale/on-chain, sentiment/news and
+// macro/cross-market have no feed, so they are weight 0 and listed as
+// unavailable in every output — never faked. Advisory/display only: the
+// SSIE never bypasses the risk engine or the REGIME_GATE veto and changes
+// no trading decision path. The endpoint below assembles the inputs
+// (matrix + Monte Carlo) and the service aggregates them.
+const { SuperSignalService } = require('./services/SuperSignalService.js');
+let ssieService = new SuperSignalService();
+app.ssieService = ssieService;
+// Test seam (same pattern as setMonteCarloService): lets tests swap in a
+// fresh service (e.g. with fitted calibration) without touching the live one.
+app.setSuperSignalService = (svc) => {
+    ssieService = svc || ssieService;
+    app.ssieService = ssieService;
+};
+
 // Phase 6 evolution half — recursive self-learning (services/
 // EvolutionService.js + services/LabResultsStore.js, audit §8.6): the
 // ELO tournament's generational loop, run server-side when an ELO sync
@@ -3748,6 +3769,63 @@ app.post('/api/market/montecarlo/portfolio', async (req, res) => {
         res.json({ success: true, simulation });
     } catch (e) {
         res.status(503).json({ success: false, error: 'MONTECARLO_UNAVAILABLE', detail: e.message });
+    }
+});
+
+/**
+ * GET /api/market/ssie/:symbol - Super Signal Intelligence Engine (Phase 5).
+ * The brief's Engine 12: composite bullish/bearish/neutral scores, a
+ * LONG/SHORT/HOLD/NO-TRADE assessment, calibrated probability distribution,
+ * expected net return (heuristic, validated: false), forecast uncertainty
+ * and supporting/conflicting evidence across the 8 categories. Built from
+ * the Phase 3 matrix (candles + snapshot) and the Phase 6 Monte Carlo
+ * simulation over the same candles. Optional query params vote=LONG|SHORT|
+ * HOLD & conviction=0..1 pass the client 5-agent consensus in as ONE input
+ * (blended 50/50 with Monte Carlo inside simulation/forecasts). A stale
+ * spot feed or unsourceable candles 503s with SSIE_UNAVAILABLE; a failed
+ * Monte Carlo only makes the simulation category unavailable (weight 0,
+ * listed) — the assessment never guesses on data it cannot vouch for.
+ * Advisory only: this endpoint never drives a trade.
+ */
+app.get('/api/market/ssie/:symbol', async (req, res) => {
+    try {
+        const symbol = String(req.params.symbol || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 10);
+        if (!symbol) return res.status(400).json({ success: false, error: 'symbol required' });
+        let agentVote = null;
+        if (req.query.vote !== undefined) {
+            const direction = String(req.query.vote).toUpperCase();
+            const conviction = req.query.conviction !== undefined ? Number(req.query.conviction) : 0.5;
+            if (['LONG', 'SHORT', 'HOLD'].indexOf(direction) === -1 || !Number.isFinite(conviction) || conviction < 0 || conviction > 1) {
+                return res.status(400).json({ success: false, error: 'agentVote must be vote=LONG|SHORT|HOLD with conviction 0..1' });
+            }
+            agentVote = { direction, conviction };
+        }
+        const feedCheck = dataFeedService.requireFresh(['spot'], symbol);
+        if (!feedCheck.ok) {
+            return res.status(503).json({ success: false, error: 'SSIE_UNAVAILABLE', detail: feedCheck.detail });
+        }
+        const fetched = await regimeService.getCandles(symbol);
+        const candles = { ...fetched.candles, degraded: fetched.degraded, source: fetched.source };
+        const snapshot = await dataFeedService.getSnapshot(symbol);
+        const matrix = forceMatrix.evaluate({ symbol, candles, snapshot });
+        if (matrix.status !== 'fresh') {
+            return res.status(503).json({ success: false, error: 'SSIE_UNAVAILABLE', matrix });
+        }
+        // Monte Carlo is one category, not a gate: if it fails, the
+        // simulation/forecasts category is unavailable (weight 0, listed)
+        // and the assessment proceeds on the other categories.
+        let simulation = null;
+        try {
+            simulation = monteCarloService.simulateFromCandles({
+                symbol, candles, horizonSteps: 30, paths: 5000, scenario: 'base',
+            });
+        } catch (e) {
+            simulation = null;
+        }
+        const ssie = ssieService.assess({ symbol, matrix, simulation, agentVote });
+        res.json({ success: true, ssie });
+    } catch (e) {
+        res.status(503).json({ success: false, error: 'SSIE_UNAVAILABLE', detail: e.message });
     }
 });
 

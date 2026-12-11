@@ -700,6 +700,49 @@ a, button, input, select, textarea {
 .consensus-bar-fill{height:100%;border-radius:2px;transition:width .4s ease}
 .consensus-label{margin:0 9px 4px;display:flex;justify-content:space-between;font-size:7px;color:var(--dim)}
 .m-elo{margin:0 9px 4px;font-size:8px;color:var(--dim);text-align:center;letter-spacing:1px}
+/* Phase 9A bot-card signals: Super Signal probability display + market
+   energy strip. Compact, fleet-view-safe (neither class is in the
+   fleet-view hide list). Scores are labelled scores, probabilities are
+   labelled UNCALIBRATED unless calibrated, expected return is shown only
+   as "heuristic, NOT validated". Unavailable states are honest, never
+   a stale or made-up assessment. */
+.ssie-strip,.energy-strip{margin:0 9px 4px;font-size:8px;line-height:1.5;letter-spacing:.3px;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ssie-strip{color:#bbb}
+.ssie-strip .ssie-assess{font-family:'Oswald',sans-serif;font-weight:700;letter-spacing:1px}
+.ssie-strip .ssie-long{color:var(--green)}
+.ssie-strip .ssie-short{color:var(--hot)}
+.ssie-strip .ssie-hold,.ssie-strip .ssie-notrade{color:var(--amber)}
+.ssie-strip.unavail,.energy-strip.unavail{color:var(--dim);font-style:italic}
+.energy-strip{color:var(--dim)}
+.energy-strip .energy-regime{font-family:'Oswald',sans-serif;font-weight:700;letter-spacing:1px;color:#bbb}
+/* ══ PHASE 9 WORKER B — vote breakdown / battle / market scan ══ */
+/* .vote-breakdown is deliberately NOT in the .fleet-view hide list: it is
+   the fleet-visible form of the vote (the .agent-grid is hidden in fleet
+   view). Compact chips so all 5 agents fit on a card at any width. */
+.vote-breakdown{margin:3px 9px 4px;font-size:7px;color:var(--dim)}
+.vb-chips{display:flex;flex-wrap:wrap;gap:2px}
+.vb-chip{display:inline-block;padding:1px 4px;border:1px solid var(--border);border-radius:3px;white-space:nowrap}
+.vb-long{color:var(--green);border-color:rgba(57,255,20,.4)}
+.vb-short{color:var(--hot);border-color:rgba(255,45,120,.4)}
+.vb-hold{color:var(--amber);border-color:rgba(255,179,0,.4)}
+.vb-veto{color:#f00;border-color:rgba(255,0,0,.5)}
+.vb-none{opacity:.55}
+.vb-consensus{margin-top:2px;color:var(--dim);letter-spacing:.5px}
+.vb-record{margin-top:1px;color:var(--dim);opacity:.85}
+.vb-empty{font-style:italic}
+/* Battle pulse: transform/opacity only — never layout, never blocks the
+   spin loop. Added to an agent card only when its real vote lands, and
+   removed 500ms later. */
+@keyframes p9battle{0%{transform:scale(1)}40%{transform:scale(1.12)}100%{transform:scale(1)}}
+.agent-card.p9-battle{animation:p9battle .45s ease}
+/* Market scan: a shimmer band sweeping the card, transform-only, above
+   the thinking overlay (z 20) so it stays visible while the decision is
+   computed, below the result overlay (z 30). pointer-events:none so it
+   can never intercept a click. Only present while .p9-scanning is on the
+   card — that class is set at decision-start and removed the moment the
+   real decision lands. */
+.machine.p9-scanning::after{content:'';position:absolute;top:0;bottom:0;left:0;width:60%;z-index:25;pointer-events:none;background:linear-gradient(90deg,transparent,rgba(0,255,231,.10),transparent);animation:p9scan 1.1s linear infinite}
+@keyframes p9scan{from{transform:translateX(-100%)}to{transform:translateX(170%)}}
 /* Ensemble panel in quant report */
 .ensemble-panel{background:var(--chrome);border:1px solid var(--border);border-radius:7px;padding:8px 10px;margin-bottom:6px}
 .ep-title{font-size:8px;color:var(--dim);text-transform:uppercase;letter-spacing:1px;margin-bottom:6px}
@@ -883,6 +926,12 @@ a, button, input, select, textarea {
 }
 .fleet-view .m-id {
   font-size: 8px;
+}
+/* Phase 9A: keep the signal strips visible in fleet view, just tighter. */
+.fleet-view .ssie-strip,
+.fleet-view .energy-strip {
+  font-size: 7px;
+  margin: 0 6px 3px;
 }
 .fleet-view .m-pnl {
   font-size: 7px;
@@ -1513,6 +1562,16 @@ a, button, input, select, textarea {
       </div>
       <div id="monteCarlo" style="font-size:9px;color:#bbb;margin-bottom:10px">Simulation not loaded yet — open the panel to fetch it.</div>
 
+      <!-- Super Signal Intelligence Engine (Phase 5) — display only, never drives a trade.
+           Composite scores are evidence shares, NOT probabilities; probabilities are
+           uncalibrated (calibrated: false) until labelled outcomes exist to fit them.
+           Expected net return is a score-derived heuristic (validated: false), never a
+           measured expectancy. Categories with no feed are weight 0 and listed, never faked. -->
+      <div style="font-size:8px;color:var(--dim);text-transform:uppercase;letter-spacing:1px;margin-bottom:5px">
+        Super Signal <span style="text-transform:none;letter-spacing:0" id="ssieMeta"></span>
+      </div>
+      <div id="ssie" style="font-size:9px;color:#bbb;margin-bottom:10px">Super Signal not loaded yet — open the panel to fetch it.</div>
+
       <!-- Evolution (audit §8.6, Phase 6 evolution half) — display only,
            never drives a trade. Generational selection, PIPs, retirements
            and ancestry from the server's evolution loop, which runs on
@@ -1523,6 +1582,35 @@ a, button, input, select, textarea {
         Evolution <span style="text-transform:none;letter-spacing:0" id="evolutionMeta"></span>
       </div>
       <div id="evolution" style="font-size:9px;color:#bbb;margin-bottom:10px">Evolution not loaded yet — open the panel to fetch it.</div>
+
+      <!-- Evolution events feed (Phase 9C) — real generational events
+           only (selection, PIP changes, retirements, ancestry via parent
+           version ids, from the EvolutionService record). Nothing appears
+           here without a recorded event; no events shows the honest
+           empty state. Rendered by renderEvolution, same fetch. -->
+      <div style="font-size:8px;color:var(--dim);text-transform:uppercase;letter-spacing:1px;margin-bottom:5px">
+        Evolution Events
+      </div>
+      <div id="evolutionFeed" style="font-size:9px;color:#bbb;margin-bottom:10px">Evolution events not loaded yet — open the panel to fetch them.</div>
+
+      <!-- Signal discovery (Phase 9C) — honest empty state only. The lab
+           gate has never passed a signal; nothing is celebrated here.
+           If a signal ever passes the gate, its family name (from the
+           live gate state) is listed plainly. Exploratory screen hits
+           are candidates for a future gate test, never validated signals. -->
+      <div style="font-size:8px;color:var(--dim);text-transform:uppercase;letter-spacing:1px;margin-bottom:5px">
+        Signal Discovery
+      </div>
+      <div id="signalDiscovery" style="font-size:9px;color:#bbb;margin-bottom:10px">Signal discovery not loaded yet — open the panel to fetch it.</div>
+
+      <!-- Achievements (Phase 9C) — game layer ONLY. Stored in browser
+           storage under its own key, never in the trade ledger, never
+           sent to the server. No achievement implies trading skill,
+           profit or predictive ability. -->
+      <div style="font-size:8px;color:var(--dim);text-transform:uppercase;letter-spacing:1px;margin-bottom:5px">
+        Achievements — Game Only
+      </div>
+      <div id="gameAchievements" style="font-size:9px;color:#bbb;margin-bottom:10px">Achievements not loaded yet — open the panel to view them.</div>
 
       <!-- Mutation log -->
       <div style="font-size:8px;color:var(--dim);text-transform:uppercase;letter-spacing:1px;margin-bottom:5px">
@@ -2495,6 +2583,9 @@ async function openPosition(bot, decision, entryPrice, bet, volumeUsd, priceChan
     txHash: (pos.onchain && pos.onchain.txHash) || null
   };
   bot.tradeHistory.push(bot.lastTrade);
+  // Phase 9C (game layer only): count one real paper decision observed.
+  // Never touches the trade ledger; a live fill is not counted.
+  if (bot.lastTrade && !bot.lastTrade.live && typeof gameAchievementsMark === 'function') gameAchievementsMark('decision-observed');
   if(bot.tradeHistory.length > 10) bot.tradeHistory.shift();
 
   const card=document.getElementById('bot-'+bot.id);
@@ -5540,6 +5631,10 @@ function updateMatrix(){
       <span class="pad-pnl ${pnlClass}">${pnl>=0?'+':''}$${pnl.toFixed(2)}</span>
     </div>`;
   }).join('');
+  // Phase 9A: same cadence as the card updates — async, throttled per
+  // symbol, never in the spin path. Refreshes every bot card's Super
+  // Signal + market energy strips.
+  refreshAllBotSignals();
 }
 
 function addBot(){
@@ -5747,7 +5842,19 @@ function renderBot(bot){
     </div>
     <div class="consensus-label"><span id="clab-${bot.id}" style="color:var(--dim);font-style:italic">awaiting spin…</span><span id="cthresh-${bot.id}"></span></div>
     <div class="consensus-bar-wrap"><div class="consensus-bar-fill" id="cbar-${bot.id}" style="width:0%;background:var(--dim)"></div></div>
+    <!-- Phase 9 Worker B: explicit per-decision vote breakdown, rendered
+         from the real decision object in renderVoteBreakdown(). Not hidden
+         in fleet view (unlike .agent-grid) so it works while auto-spinning. -->
+    <div class="vote-breakdown" id="vbreak-${bot.id}" aria-live="polite"><span class="vb-empty">votes appear here after each spin</span></div>
     <div class="m-elo" id="melo-${bot.id}">GEN 0 · 👑 — 1200</div>
+    <!-- Phase 9A: per-bot Super Signal probability display + market energy
+         strip. Display only — never drives a trade. Filled by
+         refreshBotSignals() on the card-update cadence (never in the spin
+         path); shows an honest "unavailable — feeds stale" state when the
+         endpoint cannot vouch for fresh data. Scores are labelled scores,
+         probabilities UNCALIBRATED unless calibrated. -->
+    <div class="ssie-strip" id="mssie-${bot.id}" title="Super Signal — not loaded yet">Super Signal — not loaded yet</div>
+    <div class="energy-strip" id="menergy-${bot.id}" title="Market energy — not loaded yet">Market energy — not loaded yet</div>
     <div class="m-controls">
       <div class="m-settings-bar">
         <div class="m-bet-display" id="mbetdisp-${bot.id}">${fmtUSD(bot.bet)} <span>per trade</span></div>
@@ -6007,7 +6114,13 @@ async function spinBot(id){
   const market=await getMarketData();
 
   if(stepEl) stepEl.textContent='🧠 Running 5-agent ensemble…';
-  const decision=await callAI(market,bot.bet,id,bot);
+  // Phase 9 Worker B: the scan starts only now, when a real decision
+  // computation begins, and stops the moment the decision lands below.
+  startDecisionScan(id);
+  let decision;
+  try{ decision=await callAI(market,bot.bet,id,bot); }
+  catch(e){ stopDecisionScan(id); throw e; }
+  landDecisionScan(id, decision);
 
   if(stepEl) stepEl.textContent=`💎 Getting real ${decision.token} price…`;
   let entryPrice=await getLivePrice(decision.token);
@@ -6512,6 +6625,9 @@ async function runEnsemble(marketData, bet, botId, politicianData, bot){
     }
   } catch (e) { /* gate skipped; earlyRegime stands in */ }
   window.__lastDecisionToken = targetToken;
+  // Phase 9A: remember the token this bot decided on, so its card's
+  // Super Signal / energy strips fetch the right symbol.
+  if (bot) bot.signalToken = targetToken;
 
   // ═══ CRITICAL: EDGE CHECK ═══
   // Only trade if the market direction matches what we're voting
@@ -6562,12 +6678,10 @@ async function runEnsemble(marketData, bet, botId, politicianData, bot){
 
   const allResults={mom:momResult, vol:volResult, pol:polResult, sen:senResult, risk:riskResult};
 
-  // Update agent cards with votes
-  updateAgentCard(botId,'mom',momResult);
-  updateAgentCard(botId,'vol',volResult);
-  updateAgentCard(botId,'pol',polResult);
-  updateAgentCard(botId,'sen',senResult);
-  updateAgentCard(botId,'risk',riskResult);
+  // Update agent cards with votes — Phase 9 Worker B: the battle reveal
+  // pulses each card in agent order as the real votes land (see
+  // revealVotesInOrder). Vote text itself lands immediately on all cards.
+  revealVotesInOrder(botId, allResults);
 
   // ── CONSENSUS ENGINE ──
   // Apply personality-based threshold adjustments for diversity
@@ -6800,6 +6914,91 @@ function updateConsensusBar(botId, pct, label, color){
   const lbl=document.getElementById('clab-'+botId);
   if(bar){ bar.style.width=(pct*100).toFixed(0)+'%'; bar.style.background=color; }
   if(lbl) lbl.textContent=label;
+}
+
+// ══════════════════════════════════════════════════════════════════════
+// PHASE 9 WORKER B — vote breakdown / AI battle / market scan glue.
+// All of this is dressing around the REAL decision object: nothing here
+// re-derives, re-rolls, forces or overrides a decision, and nothing here
+// delays one. The pure logic (breakdown, Groq record label, scan state
+// machine) lives in services/Phase9VoteDisplay.js; these functions only
+// touch the DOM. The scan state machine is the single source of truth
+// for whether a decision is in flight — the .p9-scanning class on the
+// card and the breakdown text both follow it, never the other way round.
+// ══════════════════════════════════════════════════════════════════════
+const __p9ScanStates={}; // botId -> Phase9VoteDisplay.createDecisionScanState()
+function p9ScanState(botId){
+  if(!__p9ScanStates[botId]){
+    const P9=window.Phase9VoteDisplay;
+    __p9ScanStates[botId]=P9?P9.createDecisionScanState():{state:'idle',isScanning:()=>false,start:()=>false,land:()=>null,reset:()=>{}};
+  }
+  return __p9ScanStates[botId];
+}
+// Decision computation begins (spinBot, just before callAI): start the
+// scan shimmer. No decision exists yet, so the breakdown says only that
+// votes are landing — it never implies a decision.
+function startDecisionScan(botId){
+  const st=p9ScanState(botId);
+  if(!st.start()) return false;
+  const card=document.getElementById('bot-'+botId);
+  if(card) card.classList.add('p9-scanning');
+  const vb=document.getElementById('vbreak-'+botId);
+  if(vb) vb.innerHTML='<span class="vb-empty">scanning market — votes landing…</span>';
+  return true;
+}
+// The real decision landed (spinBot, the moment callAI resolves): stop
+// the scan and render the breakdown FROM THAT DECISION OBJECT. Returns
+// the same decision object, untransformed — the reveal payload IS the
+// decision payload. A stray call with no scan in flight is a no-op.
+function landDecisionScan(botId, decision){
+  const st=p9ScanState(botId);
+  const landed=st.land(decision);
+  if(landed===null) return null;
+  const card=document.getElementById('bot-'+botId);
+  if(card) card.classList.remove('p9-scanning');
+  renderVoteBreakdown(botId, landed);
+  return landed;
+}
+// Decision computation aborted (callAI threw): stop the scan, show no
+// decision. Never leaves a stale shimmer or a stale breakdown behind.
+function stopDecisionScan(botId){
+  p9ScanState(botId).reset();
+  const card=document.getElementById('bot-'+botId);
+  if(card) card.classList.remove('p9-scanning');
+}
+// Render the explicit vote breakdown for one bot from the REAL decision
+// object (decision.ensemble). If the module failed to load, say so
+// instead of inventing votes.
+function renderVoteBreakdown(botId, decision){
+  const el=document.getElementById('vbreak-'+botId);
+  if(!el) return;
+  const P9=window.Phase9VoteDisplay;
+  if(!P9||typeof P9.renderVoteBreakdownHTML!=='function'){
+    el.innerHTML='<span class="vb-empty">vote breakdown unavailable</span>';
+    return;
+  }
+  el.innerHTML=P9.renderVoteBreakdownHTML(decision);
+}
+// Battle animation, driven by the actual vote-arrival event (callAI's
+// Promise.all resolving): every agent's vote text lands on its card
+// immediately, and only the highlight pulse is staggered in agent order
+// (90ms apart) — a visual emphasis after the real event, not a canned
+// animation that plays regardless. Pure transform/opacity, no await,
+// so it can never delay the decision, the reels, or the spin loop.
+function revealVotesInOrder(botId, ensemble){
+  const P9=window.Phase9VoteDisplay;
+  const order=P9?P9.P9_AGENT_ORDER.map(a=>a.key):['mom','vol','pol','sen','risk'];
+  order.forEach((key,i)=>{
+    const result=ensemble&&ensemble[key];
+    if(!result) return;
+    updateAgentCard(botId,key,result);
+    setTimeout(()=>{
+      const card=document.getElementById(`ag-${key}-${botId}`);
+      if(!card) return;
+      card.classList.add('p9-battle');
+      setTimeout(()=>card.classList.remove('p9-battle'),500);
+    }, i*90);
+  });
 }
 
 // Agent performance tracking for quant report
@@ -7380,6 +7579,190 @@ async function renderMonteCarlo(token) {
 
 let evolutionLoading = false;
 
+// ── Super Signal display (Phase 5) ──
+// Fetches /api/market/ssie/:symbol for the last-decided token (BTC by
+// default) and renders the assessment, composite scores, probabilities,
+// expected net return and the top supporting/conflicting evidence. Display
+// only: the SSIE never drives a trade, and a failed fetch leaves the
+// placeholder in place — it never blocks the panel or a decision. The
+// panel shows the effective weights and the unavailable categories, and
+// labels the probabilities UNCALIBRATED and the expected return a
+// heuristic until labelled outcomes exist to calibrate/validate them.
+let ssieLoading = false;
+async function renderSuperSignal(token) {
+  const el = document.getElementById('ssie'); if (!el) return;
+  const meta = document.getElementById('ssieMeta');
+  const sym = (token || window.__lastDecisionToken || 'BTC').toUpperCase();
+  if (ssieLoading) return;
+  ssieLoading = true;
+  try {
+    const res = await fetch(`/api/market/ssie/${encodeURIComponent(sym)}`);
+    if (!res.ok) { el.innerHTML = `<span style="color:var(--dim)">Super Signal unavailable for ${escapeHTML(sym)} (${res.status}) — feeds or candles could not be sourced.</span>`; if (meta) meta.textContent = ''; return; }
+    const data = await res.json();
+    const s = data.ssie;
+    if (!s || !s.scores) { el.innerHTML = '<span style="color:var(--dim)">Super Signal unavailable.</span>'; return; }
+    const pct = (x) => (Number(x) * 100).toFixed(1) + '%';
+    if (meta) meta.textContent = `— ${escapeHTML(sym)} · ${escapeHTML(s.regime || '?')} · ${escapeHTML(s.assessment)}`;
+    const unavail = (s.unavailable || []).map(u => `${escapeHTML(u.name)} (0% — ${escapeHTML((u.reason || '').split(' (')[0])})`).join(' · ');
+    const topEv = (list, n) => (list || []).slice(0, n).map(e => `${escapeHTML(e.name)} (${escapeHTML(e.direction)}${e.confidence != null ? ', conf ' + (Number(e.confidence) * 100).toFixed(0) + '%' : ''})`).join(' · ') || '—';
+    el.innerHTML = '<table class="regime-weight-table"><tr><th>Super Signal</th><th>Value</th></tr>' +
+      `<tr><td>Assessment</td><td>${escapeHTML(s.assessment)} — ${escapeHTML(s.assessmentReason || '')}</td></tr>` +
+      `<tr><td>Composite scores</td><td>Bull ${pct(s.scores.bullish)} · Bear ${pct(s.scores.bearish)} · Neutral ${pct(s.scores.neutral)}</td></tr>` +
+      `<tr><td>Probabilities (${s.probabilities.calibrated ? 'calibrated' : 'UNCALIBRATED'})</td><td>LONG ${pct(s.probabilities.long)} · SHORT ${pct(s.probabilities.short)} · HOLD ${pct(s.probabilities.hold)}${s.probabilities.calibrated ? '' : ' — monotone map of the score, not a measured probability'}</td></tr>` +
+      `<tr><td>Expected net return (heuristic, NOT validated)</td><td>${s.expectedNetReturn && s.expectedNetReturn.value != null ? (Number(s.expectedNetReturn.value) * 100).toFixed(2) + '%' : 'n/a — no simulation supplied'}</td></tr>` +
+      `<tr><td>Forecast uncertainty</td><td>${s.forecastUncertainty && s.forecastUncertainty.value != null ? 'MC p95−p5 spread ' + pct(s.forecastUncertainty.value) : 'no simulation — cross-category disagreement only'}</td></tr>` +
+      `<tr><td>Effective weights</td><td>${(s.categories || []).filter(c => c.available).map(c => `${escapeHTML(c.name)} ${(Number(c.effectiveWeight) * 100).toFixed(0)}%`).join(' · ')}</td></tr>` +
+      `<tr><td>Unavailable (weight 0)</td><td>${unavail || 'none'}</td></tr>` +
+      `<tr><td>Supporting</td><td>${topEv(s.supportingEvidence, 4)}</td></tr>` +
+      `<tr><td>Conflicting</td><td>${topEv(s.conflictingEvidence, 4)}</td></tr>` + '</table>' +
+      '<div style="color:var(--dim);margin-top:3px">Advisory only — an aggregation of the inputs that exist. It does not bypass the risk engine or the regime gate, and no category here has passed the lab gate (0 passed).</div>';
+    // Phase 9C (game layer only): a real SSIE assessment was viewed.
+    if (typeof gameAchievementsMark === 'function') gameAchievementsMark('ssie-viewed');
+  } catch (e) {
+    el.innerHTML = '<span style="color:var(--dim)">Super Signal fetch failed — no live data.</span>';
+  } finally {
+    ssieLoading = false;
+  }
+}
+
+// ── Phase 9A: per-bot Super Signal + market energy strips ──
+// Fetches /api/market/ssie/:symbol and /api/market/matrix/:symbol for a
+// bot's token and renders them into the card strips added in renderBot
+// (mssie- / menergy-). Display only: neither strip drives a trade, and
+// neither fetch ever blocks the spin loop — refreshes are async, run on
+// the card-update cadence (updateMatrix, i.e. bot add/remove and trade
+// close), and are throttled to one refetch per symbol per 30s with
+// in-flight dedupe, so a fleet of bots on one token makes one pair of
+// requests. A stale/unavailable endpoint shows the honest unavailable
+// state from SignalCardModel, never a stale or made-up assessment.
+// Scores are rendered as scores, probabilities labelled UNCALIBRATED
+// unless calibrated, expected return only as "heuristic, NOT validated".
+const _signalCache = {};   // symbol -> { ssieAt, matrixAt, ssie, matrix }
+const _signalInflight = {}; // symbol -> Promise
+const _SIGNAL_REFETCH_MS = 30 * 1000;
+const _SIGNAL_FETCH_TIMEOUT_MS = 5000;
+
+function getBotSignalToken(bot) {
+  if (bot && bot.signalToken) return String(bot.signalToken).toUpperCase();
+  if (window.__lastDecisionToken) return String(window.__lastDecisionToken).toUpperCase();
+  return 'ETH';
+}
+
+async function _fetchSignalJson(path) {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), _SIGNAL_FETCH_TIMEOUT_MS);
+  try {
+    const res = await fetch(path, { signal: ctl.signal });
+    if (!res.ok) return { ok: false, status: res.status, json: null };
+    return { ok: true, status: res.status, json: await res.json() };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function _signalFresh(entry, field, now) {
+  return entry && entry[field] && (now - entry[field + 'At']) < _SIGNAL_REFETCH_MS;
+}
+
+async function _fetchBotSignals(symbol) {
+  const now = Date.now();
+  const entry = _signalCache[symbol] || (_signalCache[symbol] = {});
+  const needSsie = !_signalFresh(entry, 'ssie', now);
+  const needMatrix = !_signalFresh(entry, 'matrix', now);
+  if (!needSsie && !needMatrix) return entry;
+  if (_signalInflight[symbol]) return _signalInflight[symbol];
+  const p = (async () => {
+    try {
+      const jobs = [];
+      if (needSsie) jobs.push(_fetchSignalJson(`/api/market/ssie/${encodeURIComponent(symbol)}`).then((r) => {
+        if (r.ok && r.json && r.json.ssie) { entry.ssie = r.json.ssie; entry.ssieAt = Date.now(); }
+        else { entry.ssie = null; entry.ssieAt = Date.now(); entry.ssieError = r.ok ? 'no-data' : 'stale'; entry.ssieStatus = r.status; }
+      }).catch(() => { entry.ssie = null; entry.ssieAt = Date.now(); entry.ssieError = 'network'; }));
+      if (needMatrix) jobs.push(_fetchSignalJson(`/api/market/matrix/${encodeURIComponent(symbol)}`).then((r) => {
+        if (r.ok && r.json && r.json.matrix) { entry.matrix = r.json.matrix; entry.matrixAt = Date.now(); }
+        else { entry.matrix = null; entry.matrixAt = Date.now(); }
+      }).catch(() => { entry.matrix = null; entry.matrixAt = Date.now(); }));
+      await Promise.all(jobs);
+    } finally {
+      delete _signalInflight[symbol];
+    }
+    return entry;
+  })();
+  _signalInflight[symbol] = p;
+  return p;
+}
+
+function _renderSsieStrip(el, model) {
+  if (model.state !== 'ok') {
+    el.classList.add('unavail');
+    el.textContent = model.display;
+    el.title = model.title;
+    return;
+  }
+  el.classList.remove('unavail');
+  const cls = model.assessment === 'LONG' ? 'ssie-long'
+    : model.assessment === 'SHORT' ? 'ssie-short'
+    : model.assessment === 'HOLD' ? 'ssie-hold' : 'ssie-notrade';
+  const prob = model.probabilities
+    ? ` · <span title="Probabilities — ${model.probabilities.calibrated ? 'calibrated' : 'UNCALIBRATED: monotone map of the score, not a measured probability'}">P ${escapeHTML(model.probabilities.text.split(' (')[0])}</span>`
+    : '';
+  const er = model.expectedReturn
+    ? ` · <span title="Expected net return — heuristic, NOT validated; not a measured expectancy">ER ${escapeHTML(model.expectedReturn.text)}</span>`
+    : '';
+  el.innerHTML = `<span class="ssie-assess ${cls}">${escapeHTML(model.assessment)}</span>` +
+    (model.regime ? ` · ${escapeHTML(model.regime)}` : '') +
+    ` · <span title="Composite scores — weighted shares of category evidence, NOT probabilities">${escapeHTML(model.scores.text)}</span>` +
+    prob + er;
+  el.title = model.title;
+}
+
+function _renderEnergyStrip(el, model) {
+  if (model.state !== 'ok') {
+    el.classList.add('unavail');
+    el.textContent = model.display;
+    el.title = model.title;
+    return;
+  }
+  el.classList.remove('unavail');
+  el.innerHTML = (model.regime ? `<span class="energy-regime">${escapeHTML(model.regime)}</span>` : '—') +
+    (model.regimeConfidence != null ? ` ${(model.regimeConfidence * 100).toFixed(0)}%` : '') +
+    ` · ${model.longCount} LONG / ${model.shortCount} SHORT / ${model.neutralCount} neutral · ${escapeHTML(model.volState)}`;
+  el.title = model.title;
+}
+
+async function refreshBotSignals(botId) {
+  if (typeof window.SignalCardModel === 'undefined') return; // service script failed to load: strips stay at "not loaded yet"
+  const bot = (typeof bots !== 'undefined' ? bots : []).find((b) => b.id === botId);
+  if (!bot) return;
+  const ssieEl = document.getElementById('mssie-' + botId);
+  const energyEl = document.getElementById('menergy-' + botId);
+  if (!ssieEl && !energyEl) return;
+  const symbol = getBotSignalToken(bot);
+  let entry;
+  try {
+    entry = await _fetchBotSignals(symbol);
+  } catch (_) {
+    entry = null;
+  }
+  if (ssieEl) {
+    const model = entry && entry.ssie
+      ? window.SignalCardModel.buildSsieCardModel(entry.ssie)
+      : window.SignalCardModel.ssieUnavailableModel((entry && entry.ssieError) || 'network', entry && entry.ssieStatus);
+    _renderSsieStrip(ssieEl, model);
+  }
+  if (energyEl) {
+    const model = window.SignalCardModel.buildEnergyModel(entry ? entry.matrix : null);
+    _renderEnergyStrip(energyEl, model);
+  }
+}
+
+function refreshAllBotSignals() {
+  if (typeof bots === 'undefined') return;
+  bots.forEach((bot) => { refreshBotSignals(bot.id); });
+}
+
+evolutionLoading = false;
+
 // Evolution (audit §8.6, Phase 6 evolution half): fetch the server's
 // per-address evolution state and render it — current generation and
 // leader, the latest event's noise label, open PIPs, retirements, and
@@ -7393,19 +7776,20 @@ async function renderEvolution() {
   const el = document.getElementById('evolution'); if (!el) return;
   const meta = document.getElementById('evolutionMeta');
   const addr = (typeof getCurrentUserAddress === 'function' && getCurrentUserAddress()) || null;
-  if (!addr) { el.innerHTML = '<span style="color:var(--dim)">Sign in to load evolution — it is tracked per address.</span>'; return; }
+  if (!addr) { el.innerHTML = '<span style="color:var(--dim)">Sign in to load evolution — it is tracked per address.</span>'; const feedEl0 = document.getElementById('evolutionFeed'); if (feedEl0) feedEl0.innerHTML = '<span style="color:var(--dim)">Sign in to load evolution events — they are tracked per address.</span>'; return; }
   if (evolutionLoading) return;
   evolutionLoading = true;
   try {
     const res = await fetch('/api/evolution/' + encodeURIComponent(addr), {
       headers: { 'x-session-id': (typeof getSessionId === 'function' && getSessionId()) || '' }
     });
-    if (!res.ok) { el.innerHTML = `<span style="color:var(--dim)">Evolution unavailable (${res.status}).</span>`; if (meta) meta.textContent = ''; return; }
+    if (!res.ok) { el.innerHTML = `<span style="color:var(--dim)">Evolution unavailable (${res.status}).</span>`; if (meta) meta.textContent = ''; renderEvolutionFeed(null, true); return; }
     const data = await res.json();
     const evo = data.evolution;
     if (!evo) {
       el.innerHTML = '<span style="color:var(--dim)">No evolution yet — generations fire every 50 ELO matches (10 closed paper trades).</span>';
       if (meta) meta.textContent = '';
+      renderEvolutionFeed([]);
       return;
     }
     const events = evo.events || [];
@@ -7432,12 +7816,87 @@ async function renderEvolution() {
     html += '</table>';
     html += `<div style="color:var(--dim);margin-top:3px">Lab gate: ${gate.gatedTests} gated tests, ${gate.passes} passes — no trading edge found. Evolution selects on paper-trade ELO; a 'noise' selection means the leader's lead is inside the random-walk band.</div>`;
     el.innerHTML = html;
+    renderEvolutionFeed(events);
     applyEvolutionGenomes(evo);
   } catch (e) {
     el.innerHTML = '<span style="color:var(--dim)">Evolution fetch failed.</span>';
+    renderEvolutionFeed(null, true);
   } finally {
     evolutionLoading = false;
   }
+}
+
+// Phase 9C: evolution events feed — same fetch as renderEvolution, real
+// recorded events only (see services/Phase9GameLayer.js). `unavailable`
+// means the fetch failed (events may exist, just unfetched) — distinct
+// from the honest empty state when there genuinely are no events yet.
+function renderEvolutionFeed(events, unavailable) {
+  const feedEl = document.getElementById('evolutionFeed'); if (!feedEl) return;
+  const P9G = window.Phase9GameLayer;
+  if (!P9G) { feedEl.innerHTML = '<span style="color:var(--dim)">Evolution events unavailable.</span>'; return; }
+  feedEl.innerHTML = P9G.evolutionFeedHTML(events, { unavailable: !!unavailable });
+  if (Array.isArray(events) && events.length > 0 && typeof gameAchievementsMark === 'function') {
+    gameAchievementsMark('evolution-event-seen', events.length);
+  }
+}
+
+// ── Phase 9C: signal discovery display ──
+// Reads the live gate state from /api/lab-results (LabResultsStore
+// totals + passedFamilies) and renders it with Phase9GameLayer — 0 passes
+// today, so only the honest empty state shows. On any fetch failure the
+// display says it is unavailable; no signal is ever shown without data.
+let signalDiscoveryLoading = false;
+async function renderSignalDiscovery() {
+  const el = document.getElementById('signalDiscovery'); if (!el) return;
+  const P9G = window.Phase9GameLayer;
+  if (!P9G) { el.innerHTML = '<span style="color:var(--dim)">Signal discovery unavailable.</span>'; return; }
+  if (signalDiscoveryLoading) return;
+  signalDiscoveryLoading = true;
+  try {
+    const res = await fetch('/api/lab-results');
+    if (!res.ok) { el.innerHTML = P9G.signalDiscoveryHTML(null); return; }
+    const data = await res.json();
+    el.innerHTML = P9G.signalDiscoveryHTML({
+      gatedTests: data.totals ? data.totals.gatedTests : 0,
+      passes: data.totals ? data.totals.passes : 0,
+      passedFamilies: data.passedFamilies || []
+    });
+  } catch (e) {
+    el.innerHTML = P9G.signalDiscoveryHTML(null);
+  } finally {
+    signalDiscoveryLoading = false;
+  }
+}
+
+// ── Phase 9C: game achievements (game layer ONLY) ──
+// State lives in browser storage under the module's own key
+// (tradeArena.gameAchievements.v1), never in the trade ledger and never
+// sent to the server. Counters increment only on real events: an SSIE
+// assessment rendered, a paper decision recorded, a real evolution event
+// seen in the feed. A live fill is never counted (see openPosition).
+let __p9cGameState = null;
+function gameAchievementsState() {
+  if (__p9cGameState) return __p9cGameState;
+  const P9G = window.Phase9GameLayer;
+  let storage = null;
+  try { storage = window.localStorage || null; } catch (e) { storage = null; }
+  __p9cGameState = (P9G && P9G.loadGameState) ? P9G.loadGameState(storage) : { counters: { ssieViews: 0, decisionsObserved: 0, evolutionEventsSeen: 0 }, unlocked: {} };
+  return __p9cGameState;
+}
+function gameAchievementsMark(kind, value) {
+  const P9G = window.Phase9GameLayer; if (!P9G) return;
+  const res = P9G.recordGameEvent(gameAchievementsState(), kind, value);
+  __p9cGameState = res.state;
+  let storage = null;
+  try { storage = window.localStorage || null; } catch (e) { storage = null; }
+  P9G.saveGameState(storage, __p9cGameState);
+  renderGameAchievements();
+}
+function renderGameAchievements() {
+  const el = document.getElementById('gameAchievements'); if (!el) return;
+  const P9G = window.Phase9GameLayer;
+  if (!P9G) { el.innerHTML = '<span style="color:var(--dim)">Achievements unavailable.</span>'; return; }
+  el.innerHTML = P9G.achievementsHTML(gameAchievementsState().unlocked);
 }
 
 // Apply evolution genomes to the local learning model. Accepts either
@@ -7490,7 +7949,7 @@ function toggleLearn() {
     hd.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
   }
   toggle.textContent = isOpen ? '▴ HIDE' : '▼ EXPAND';
-  if (isOpen) { renderLearnPanel(); renderForceMatrix(); renderMonteCarlo(); renderEvolution(); }
+  if (isOpen) { renderLearnPanel(); renderForceMatrix(); renderMonteCarlo(); renderSuperSignal(); renderEvolution(); renderSignalDiscovery(); renderGameAchievements(); }
 }
 
 function resetLearning() {
@@ -8438,6 +8897,9 @@ document.addEventListener('keydown', function(e) {
 <!-- Wallet: WalletCore is the single source of truth for connection + balance sync.
      It MUST load before real-wallet.js so walletState exists for the legacy mirrors. -->
 <script src="services/RegimeService.js" defer></script>
+<script src="services/SignalCardModel.js" defer></script>
+<script src="services/Phase9VoteDisplay.js" defer></script>
+<script src="services/Phase9GameLayer.js" defer></script>
 <script src="crucible-test.js" defer></script>
 <script src="crucible-regime.js" defer></script>
 <script src="regime-strategy-lab.js" defer></script>

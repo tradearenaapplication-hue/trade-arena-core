@@ -2460,8 +2460,14 @@ async function getLivePrice(symbol) {
     // Browsers hitting api.coingecko.com directly share a rate-limited egress IP
     // and get 429s; the proxy absorbs that. Falls through to direct on miss
     // (e.g. meme coins the proxy doesn't map).
+    const fetchWithTimeout = async (url, ms) => {
+      const ctl = new AbortController();
+      const timer = setTimeout(() => ctl.abort(), ms);
+      try { return await fetch(url, { signal: ctl.signal }); }
+      finally { clearTimeout(timer); }
+    };
     try {
-      const r=await fetch(`/api/market/prices?symbols=${encodeURIComponent(symbol.toUpperCase())}`);
+      const r=await fetchWithTimeout(`/api/market/prices?symbols=${encodeURIComponent(symbol.toUpperCase())}`, 6000);
       if(r.ok){
         const d=await r.json();
         const price=d?.prices?.[symbol.toUpperCase()];
@@ -2469,7 +2475,7 @@ async function getLivePrice(symbol) {
       }
     } catch(e){ /* fall through to direct CoinGecko */ }
     try {
-      const r=await fetch(`https://api.coingecko.com/api/v3/simple/price?ids=${id}&vs_currencies=usd`);
+      const r=await fetchWithTimeout(`https://api.coingecko.com/api/v3/simple/price?ids=${id}&vs_currencies=usd`, 6000);
       const d=await r.json(); const price=d[id]?.usd;
       if(price){ priceCache[symbol]={price,ts:Date.now()}; } return price||null;
     } catch(e){ return c?.price||null; }
@@ -6231,14 +6237,42 @@ function scheduleAuto(bot){
   bot.autoTimer=setTimeout(async()=>{
     if(!bot.auto||bot.spinning){scheduleAuto(bot);return;}
     document.getElementById('mresult-'+bot.id)?.classList.remove('show');
-    await spinBot(bot.id); if(bot.auto) scheduleAuto(bot);
+    try { await spinBot(bot.id); } finally { if(bot.auto) scheduleAuto(bot); }
   },base*(0.6+Math.random()*1.4));
 }
 
 // ══════════════════════════════════════════════════════
 // SPIN
 // ══════════════════════════════════════════════════════
+// Wrapper: a spin must never wedge a bot. If anything inside throws or
+// stalls past the watchdog, spinning state and the button are reset and
+// the reason lands on the bot ticker instead of failing silently —
+// a wedged first spin used to leave every bot returning instantly from
+// the spinning guard forever, auto and manual alike (13 Dec 2026).
 async function spinBot(id){
+  const bot=bots.find(b=>b.id===id);
+  if(!bot||bot.spinning||bot.cooling) return;
+  try {
+    await Promise.race([
+      spinBotInner(id),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('spin watchdog timeout (45s)')), 45000))
+    ]);
+  } catch (e) {
+    console.error(`[Bot #${id}] spin failed:`, e);
+    const t=document.getElementById('mtick-'+id);
+    if(t) t.textContent='🚫 Spin error: ' + (e && e.message ? e.message : 'unknown') + ' — retrying on next cycle';
+    const stepEl=document.getElementById('mstep-'+id);
+    if(stepEl) stepEl.textContent='⚠️ Spin failed — see ticker';
+  } finally {
+    bot.spinning=false;
+    const spinEl=document.getElementById('mspin-'+id);
+    if(spinEl){spinEl.disabled=false;spinEl.classList.remove('going');spinEl.textContent='🎰 SPIN';}
+    const thinkEl=document.getElementById('mthink-'+id);
+    if(thinkEl) thinkEl.classList.remove('show');
+  }
+}
+
+async function spinBotInner(id){
   const bot=bots.find(b=>b.id===id);
   if(!bot||bot.spinning||bot.cooling) return;
 
@@ -7020,15 +7054,21 @@ Respond ONLY with JSON:
   try{
     // P1 Groq build (2026-11-29): synthesis goes through the server's
     // /api/claude proxy (Groq gpt-oss-120b) with the session id.
-    const res=await fetch('/api/claude',{
-      method:'POST',
-      headers:{
-        'Content-Type':'application/json',
-        'x-session-id': getSessionId()
-      },
-      body:JSON.stringify({model:'claude-sonnet-4-20250514',max_tokens:180,messages:[{role:'user',content:synthPrompt}]})
-    });
-    const data=await res.json();
+    const synthCtl = new AbortController();
+    const synthTimer = setTimeout(() => synthCtl.abort(), 12000);
+    let data;
+    try {
+      const res=await fetch('/api/claude',{
+        method:'POST',
+        signal: synthCtl.signal,
+        headers:{
+          'Content-Type':'application/json',
+          'x-session-id': getSessionId()
+        },
+        body:JSON.stringify({model:'claude-sonnet-4-20250514',max_tokens:180,messages:[{role:'user',content:synthPrompt}]})
+      });
+      data=await res.json();
+    } finally { clearTimeout(synthTimer); }
     if(data.error){ API_CB.recordFailure(); throw new Error(data.error.message); }
     const parsed=JSON.parse((data.content?.[0]?.text||'{}').replace(/```json|```/g,'').trim());
     API_CB.recordSuccess();
@@ -8527,10 +8567,15 @@ async function animateReels(id,decision){
   const vi=decision.method==='HOLD'?2:(decision.method.includes('SHORT')?1:0);
   // Tracks are tripled in pool order (see fill()); land on the middle copy
   // so the centre line shows the decision symbol, not a random one.
-  await Promise.all([
-    spinReel(`mt0-${id}`,ti+TOKENS.length,TOKENS.length*3,0,IH),
-    spinReel(`mt1-${id}`,mi+METHODS_V1.length,METHODS_V1.length*3,60,IH),
-    spinReel(`mt2-${id}`,vi+VERDICT_SYMBOLS.length,VERDICT_SYMBOLS.length*3,120,IH)
+  // rAF never fires in a hidden/backgrounded tab, which would wedge the
+  // spin on this await forever — cap the animation wait.
+  await Promise.race([
+    Promise.all([
+      spinReel(`mt0-${id}`,ti+TOKENS.length,TOKENS.length*3,0,IH),
+      spinReel(`mt1-${id}`,mi+METHODS_V1.length,METHODS_V1.length*3,60,IH),
+      spinReel(`mt2-${id}`,vi+VERDICT_SYMBOLS.length,VERDICT_SYMBOLS.length*3,120,IH)
+    ]),
+    new Promise(r => setTimeout(r, 3500))
   ]);
 }
 function spinReel(trackId,targetIdx,poolLen,delay,itemH){

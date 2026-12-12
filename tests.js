@@ -8417,6 +8417,15 @@ describe("Walkthrough Fixes II — Findings 1–12 (2026-12-01)", () => {
     expect(html.includes("const trades = closedTrades.filter(t => t.method !== 'HOLD');")).toBe(true);
   });
 
+  it("F5b: earn panels refresh on login/session-ready and never cache a stale address", () => {
+    // 2026-12-12: top TRADE LOG stayed on "Connect a wallet" through a
+    // 76-trade demo run — panels loaded before login and nothing told
+    // them the demo address/session had landed.
+    expect(earn.includes("if (state.address) return state.address;")).toBe(false);
+    expect(earn.includes("window.addEventListener('taSessionReady'")).toBe(true);
+    expect(html.includes("new CustomEvent('taSessionReady')")).toBe(true);
+  });
+
   it("F6: bus amount uses fmtAUD (no double conversion) and the footer is a persistent summary", () => {
     expect(html.includes("_busStatus(`All ${bots.length} bots → ${fmtAUD(amt)} per trade`)")).toBe(true);
     expect(html.includes("_busStatus(`All ${bots.length} bots → ${fmtAUD(val, 2)} per trade`)")).toBe(true);

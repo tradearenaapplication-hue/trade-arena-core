@@ -53,7 +53,11 @@
     }
 
     async function getAddress() {
-        if (state.address) return state.address;
+        // Re-resolve on every load instead of caching the first address
+        // seen: the panels load on DOMContentLoaded, before demo/wallet
+        // login, and a cached (or missing) address left the trade log
+        // stuck on "Connect a wallet" for the whole demo session
+        // (2026-12-12 re-test: 76 paper trades, top log never updated).
         if (typeof window.getPrivyAddress === 'function') {
             const a = await window.getPrivyAddress();
             if (a) { state.address = a; return a; }
@@ -402,6 +406,15 @@
     // the same way on purpose: a close UPDATES the same row, so refreshing on
     // both keeps the list correct without a second entry appearing.
     window.addEventListener('tradeLogged', function () {
+        loadTasks();
+        loadAccounting();
+        loadTradeLog();
+    });
+    // Login (demo or wallet) happens after these panels first load, and
+    // the session id is minted async by the sign-in sync. Refresh when
+    // either lands so the panels pick up the address/session instead of
+    // waiting for the first successful trade log write.
+    window.addEventListener('taSessionReady', function () {
         loadTasks();
         loadAccounting();
         loadTradeLog();

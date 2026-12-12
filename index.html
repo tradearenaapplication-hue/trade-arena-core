@@ -5155,6 +5155,10 @@ function syncUserSessionToDb(address, provider, holdings, balanceUSD) {
       // rule-based votes.
       if (data && data.session && data.session.id) {
         try { localStorage.setItem('ta_session_id', data.session.id); } catch(e){}
+        // Earn/P&L/trade-log panels loaded before login; tell them the
+        // address + session now exist so they stop showing
+        // "Connect a wallet" in demo (2026-12-12).
+        try { window.dispatchEvent(new CustomEvent('taSessionReady')); } catch(e){}
       }
       if (data && data.tradeLogs) {
         console.log('✅ Loaded ' + data.tradeLogs.length + ' historical trade logs from database for ' + address);

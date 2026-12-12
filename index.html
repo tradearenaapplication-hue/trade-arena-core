@@ -5623,6 +5623,21 @@ function setupApp({name,avatar,badge,address,provider}){
       return;
     }
 
+    // Clear the local emergency-stop flag on every fresh login. logout()
+    // sets globalKilled=true to stop bots, and nothing cleared it on
+    // re-entry — so any session that began with a logout (e.g. after a
+    // redeploy wiped the server session) was born killed: every spin
+    // blocked as EMERGENCY STOP with the reason overwritten by ambient
+    // ticker cycling (13 Dec 2026). A genuine server-side halt is
+    // re-applied by syncKillSwitchButton() below.
+    globalKilled = false;
+    try {
+      const kb=document.getElementById('killBtn');
+      if(kb){kb.textContent='🔴 EMERGENCY STOP ALL BOTS';kb.onclick=globalKill;kb.style.background='';}
+      if(typeof checkGlobalBreakers==='function') checkGlobalBreakers();
+      if(typeof syncKillSwitchButton==='function') syncKillSwitchButton();
+    } catch(e){ console.warn('kill-switch reset on login:',e); }
+
     const cs=document.getElementById('connectScreen');
     const app=document.getElementById('mainApp');
     if(cs) cs.style.display='none';

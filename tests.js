@@ -2083,6 +2083,19 @@ describe("database save does not block the event loop", () => {
   });
 });
 
+describe("login clears the local emergency-stop flag", () => {
+  it("setupApp resets globalKilled (logout sets it; re-entry must clear it)", () => {
+    const fs = require("fs");
+    const html = fs.readFileSync("index.html", "utf8");
+    const setupStart = html.indexOf("function setupApp(");
+    expect(setupStart > 0).toBe(true);
+    const setupHead = html.slice(setupStart, setupStart + 2500);
+    expect(setupHead.includes("globalKilled = false")).toBe(true);
+    // A genuine server halt must be re-applied after the local reset.
+    expect(setupHead.includes("syncKillSwitchButton")).toBe(true);
+  });
+});
+
 describe("variable hold times + FLASHLOAN ARB instant method", () => {
   const fs = require("fs");
   const vm = require("vm");

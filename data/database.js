@@ -57,9 +57,66 @@ class FileDatabase {
     }
   }
 
+  // Debounced async save. Mutations call save() constantly (every trade
+  // open/close, ELO and balance update); writing the whole database
+  // synchronously on each one blocked the event loop and hung the app
+  // under load. Now save() just marks dirty and coalesces writes: at
+  // most one flush per SAVE_DEBOUNCE_MS, written async via tmp+rename
+  // so a crash mid-write can't corrupt the database. flushSync() is
+  // for graceful shutdown, where losing the last debounce window of
+  // state would matter.
   save() {
+    this._dirty = true;
+    if (this._saveTimer || this._flushing) return;
+    this._saveTimer = setTimeout(() => {
+      this._saveTimer = null;
+      this._flush();
+    }, FileDatabase.SAVE_DEBOUNCE_MS);
+    if (this._saveTimer.unref) this._saveTimer.unref();
+  }
+
+  _flush() {
+    if (!this._dirty || this._flushing) return;
+    this._dirty = false;
+    this._flushing = true;
+    let payload;
     try {
-      fs.writeFileSync(this.dbFile, JSON.stringify(this.data, null, 2), 'utf8');
+      payload = JSON.stringify(this.data, null, 2);
+    } catch (err) {
+      this._flushing = false;
+      console.error('Failed to serialise database:', err.message);
+      return;
+    }
+    const tmp = this.dbFile + '.tmp';
+    fs.writeFile(tmp, payload, 'utf8', (writeErr) => {
+      if (writeErr) {
+        this._flushing = false;
+        console.error('Failed to write database file:', writeErr.message);
+        return;
+      }
+      fs.rename(tmp, this.dbFile, (renameErr) => {
+        this._flushing = false;
+        if (renameErr) {
+          console.error('Failed to replace database file:', renameErr.message);
+          return;
+        }
+        // Mutations that landed during the write need another flush.
+        if (this._dirty) this.save();
+      });
+    });
+  }
+
+  flushSync() {
+    if (this._saveTimer) {
+      clearTimeout(this._saveTimer);
+      this._saveTimer = null;
+    }
+    if (!this._dirty && !this._flushing) return;
+    this._dirty = false;
+    try {
+      const tmp = this.dbFile + '.tmp';
+      fs.writeFileSync(tmp, JSON.stringify(this.data, null, 2), 'utf8');
+      fs.renameSync(tmp, this.dbFile);
     } catch (err) {
       console.error('Failed to write database file:', err.message);
     }
@@ -419,6 +476,8 @@ class FileDatabase {
     return changed;
   }
 }
+
+FileDatabase.SAVE_DEBOUNCE_MS = 1500;
 
 const db = new FileDatabase();
 module.exports = db;

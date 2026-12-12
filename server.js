@@ -4154,6 +4154,7 @@ if (require.main === module) {
 // ===== GRACEFUL SHUTDOWN =====
 process.on('SIGTERM', () => {
     console.log('SIGTERM received, shutting down gracefully');
+    try { db.flushSync(); } catch (e) { /* best effort */ }
     if (server) server.close(() => {
         console.log('Process terminated');
     });
@@ -4161,6 +4162,7 @@ process.on('SIGTERM', () => {
 
 process.on('SIGINT', () => {
     console.log('SIGINT received, shutting down gracefully');
+    try { db.flushSync(); } catch (e) { /* best effort */ }
     if (server) server.close(() => {
         console.log('Process terminated');
     });

@@ -2064,6 +2064,25 @@ describe("Task / Earn Module", () => {
   });
 });
 
+describe("database save does not block the event loop", () => {
+  it("debounces save() and persists on flushSync()", () => {
+    const fs = require("fs");
+    const db = require("./data/database");
+    // save() must schedule, not write synchronously: a burst of trade
+    // mutations used to serialise+write the whole DB file per call and
+    // hang the app under load.
+    db.save();
+    expect(db._dirty).toBe(true);
+    expect(!!db._saveTimer).toBe(true);
+    db.flushSync();
+    expect(db._dirty).toBe(false);
+    expect(!!db._saveTimer).toBe(false);
+    const onDisk = JSON.parse(fs.readFileSync(db.dbFile, "utf8"));
+    expect(typeof onDisk.users).toBe("object");
+    expect(Array.isArray(onDisk.tradeLogs)).toBe(true);
+  });
+});
+
 describe("On-chain Evidence Links", () => {
   it("builds a BaseScan URL for a real transaction hash", () => {
     const engine = require("./services/OnchainExecutionEngine");

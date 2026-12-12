@@ -2083,6 +2083,145 @@ describe("database save does not block the event loop", () => {
   });
 });
 
+describe("variable hold times + FLASHLOAN ARB instant method", () => {
+  const fs = require("fs");
+  const vm = require("vm");
+  const html = fs.readFileSync("index.html", "utf8");
+
+  // Load the real tables/helpers/cost model out of index.html so the
+  // tests exercise the shipped code, not a copy of it.
+  function loadArena() {
+    const tStart = html.indexOf("const EXIT_TIMES");
+    const tEnd = html.indexOf("const COINGECKO_IDS", tStart);
+    const cStart = html.indexOf("function computeCosts");
+    const cEnd = html.indexOf("// SHADOW BASELINES", cStart);
+    expect(tStart > 0 && tEnd > tStart).toBe(true);
+    expect(cStart > 0 && cEnd > cStart).toBe(true);
+    const sandbox = { console, liveFundingRates: {} };
+    vm.createContext(sandbox);
+    vm.runInContext(
+      html.slice(tStart, tEnd) + "\n" + html.slice(cStart, cEnd) +
+      "\n;({ EXIT_TIMES, GAS_COSTS_BASE, SPREAD_BPS, HOLD_MINUTES, holdMsFor," +
+      " FLASHLOAN_NOTIONAL_MULT, FLASHLOAN_FEE_BPS, FLASHLOAN_CHANCE," +
+      " maybeFlashloanArb, simulateFlashloanSpreadBps, computeCosts });",
+      sandbox
+    );
+    return vm.runInContext(
+      "({ EXIT_TIMES, GAS_COSTS_BASE, SPREAD_BPS, HOLD_MINUTES, holdMsFor," +
+      " FLASHLOAN_NOTIONAL_MULT, FLASHLOAN_FEE_BPS, FLASHLOAN_CHANCE," +
+      " maybeFlashloanArb, simulateFlashloanSpreadBps, computeCosts })",
+      sandbox
+    );
+  }
+
+  it("holds aggressive bots shorter than conservative for the same method", () => {
+    const A = loadArena();
+    for (const method of ["SPOT LONG", "SPOT SHORT", "PERP LONG", "PERP SHORT", "YIELD FARM"]) {
+      expect(A.holdMsFor(method, "AGGRESSIVE")).toBeLessThan(A.holdMsFor(method, "CONSERVATIVE"));
+      expect(A.holdMsFor(method, "AGGRESSIVE")).toBeLessThan(A.holdMsFor(method, "BALANCED"));
+      expect(A.holdMsFor(method, "BALANCED")).toBeLessThan(A.holdMsFor(method, "CONSERVATIVE"));
+    }
+    // BALANCED keeps the original bases; whole minutes everywhere.
+    expect(A.holdMsFor("SPOT LONG", "BALANCED")).toBe(6 * 60000);
+    expect(A.holdMsFor("PERP LONG", "BALANCED")).toBe(10 * 60000);
+    expect(A.holdMsFor("YIELD FARM", "BALANCED")).toBe(30 * 60000);
+    expect(A.holdMsFor("SPOT LONG", "AGGRESSIVE")).toBe(2 * 60000);
+    expect(A.holdMsFor("SPOT LONG", "CONSERVATIVE")).toBe(24 * 60000);
+    for (const p of Object.keys(A.HOLD_MINUTES)) {
+      for (const m of ["SPOT LONG", "PERP SHORT", "YIELD FARM"]) {
+        expect(A.holdMsFor(m, p) % 60000).toBe(0);
+      }
+    }
+    // Unknown personality falls back to BALANCED; HOLD/flashloan never hold.
+    expect(A.holdMsFor("SPOT LONG", "NOPE")).toBe(6 * 60000);
+    expect(A.holdMsFor("HOLD", "AGGRESSIVE")).toBe(0);
+    expect(A.holdMsFor("FLASHLOAN ARB", "AGGRESSIVE")).toBe(0);
+  });
+
+  it("lands the personality hold on the position at open", () => {
+    // openPosition computes exitDuration from method+personality and
+    // stamps it (and exitTime) on the position; the countdown, time-exit
+    // timer, TIME +Xm reason, baselines and CSV all read pos.exitDuration.
+    expect(html).toContain("const exitDuration = holdMsFor(decision.method, bot.personality);");
+    expect(html).toContain("exitTime: Date.now()+exitDuration,");
+    expect(html).toContain("pos._earlyExitReason = 'TIME +' + Math.round((pos.exitDuration||0)/60000) + 'm';");
+  });
+
+  it("covers FLASHLOAN ARB in every method table", () => {
+    const A = loadArena();
+    expect(A.EXIT_TIMES["FLASHLOAN ARB"]).toBe(0);
+    expect(A.GAS_COSTS_BASE["FLASHLOAN ARB"]).toBeGreaterThan(0);
+    expect(A.SPREAD_BPS["FLASHLOAN ARB"]).toBeGreaterThan(0);
+    expect(html).toContain("'FLASHLOAN ARB':'⚡'");
+    expect(html).toContain("'FLASHLOAN ARB':6");
+    expect(html).toContain("{e:'⚡',l:'FLASH'}");
+  });
+
+  it("only substitutes flashloan occasionally, never in Crucible or for HOLD", () => {
+    const A = loadArena();
+    const always = () => 0;      // rng below every chance
+    const never = () => 0.999;   // rng above every chance
+    expect(A.maybeFlashloanArb("SPOT LONG", "AGGRESSIVE", false, always)).toBe("FLASHLOAN ARB");
+    expect(A.maybeFlashloanArb("SPOT LONG", "AGGRESSIVE", false, never)).toBe("SPOT LONG");
+    expect(A.maybeFlashloanArb("SPOT LONG", "AGGRESSIVE", true, always)).toBe("SPOT LONG");
+    expect(A.maybeFlashloanArb("HOLD", "AGGRESSIVE", false, always)).toBe("HOLD");
+    for (const p of Object.keys(A.FLASHLOAN_CHANCE)) {
+      expect(A.FLASHLOAN_CHANCE[p]).toBeGreaterThan(0);
+      expect(A.FLASHLOAN_CHANCE[p]).toBeLessThanOrEqual(0.15);
+    }
+    // Wired into all three method-selection paths.
+    expect(html.split("maybeFlashloanArb(method, bot?.personality, crucibleMode)").length - 1).toBe(3);
+  });
+
+  it("closes flashloan instantly with no timer or open position left behind", () => {
+    const start = html.indexOf("async function openPosition");
+    const end = html.indexOf("function startLivePnlTicker", start);
+    const fn = html.slice(start, end);
+    const flashAt = fn.indexOf("if (decision.method === 'FLASHLOAN ARB')");
+    const timerAt = fn.indexOf("pos.exitTimer = setTimeout");
+    expect(flashAt > 0).toBe(true);
+    // Instant settle runs (and returns) before any exit timer is armed.
+    expect(flashAt < timerAt).toBe(true);
+    expect(fn).toContain("pos._earlyExitReason = 'FLASHLOAN INSTANT';");
+    expect(fn).toContain("await checkExit(pos, bot);");
+    // checkExit settles at the simulated spread price, not a live quote,
+    // and removes the position from openPositions on the normal path.
+    expect(html).toContain("pos.flashloan.exitPrice");
+    expect(html).toContain("openPositions=openPositions.filter(p=>p.id!==pos.id);");
+    // Paper only: never routed on-chain.
+    expect(html).toContain("decision.method !== 'FLASHLOAN ARB'");
+  });
+
+  it("charges honest flashloan costs: zero spread loses, EV is negative", () => {
+    const A = loadArena();
+    const costs = A.computeCosts("FLASHLOAN ARB", 1, 1e9, 1.0, "ETH", 0);
+    // Fee 5bps + spread 2bps on $50 notional, plus fixed gas.
+    expect(costs.notional).toBe(50);
+    expect(costs.flashloanFee).toBeCloseTo(0.025, 6);
+    expect(costs.gas).toBe(A.GAS_COSTS_BASE["FLASHLOAN ARB"]);
+    expect(costs.total).toBeGreaterThan(0.03);
+    // Zero captured spread => raw P&L 0 => net is the full cost, a loss.
+    const netZeroSpread = 0 - costs.total;
+    expect(netZeroSpread).toBeLessThan(0);
+    // Seeded simulation: mean net P&L per $1 attempt is negative and
+    // wins are occasional, not routine (scanner evidence: no edge).
+    let seed = 123456789;
+    const rng = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+    let wins = 0, totalNet = 0;
+    const N = 4000;
+    for (let i = 0; i < N; i++) {
+      const spreadBps = A.simulateFlashloanSpreadBps(rng);
+      const gross = costs.notional * spreadBps / 10000;
+      const net = gross - costs.total;
+      if (net > 0) wins++;
+      totalNet += net;
+    }
+    expect(totalNet / N).toBeLessThan(0);
+    expect(wins / N).toBeGreaterThan(0.02);
+    expect(wins / N).toBeLessThan(0.5);
+  });
+});
+
 describe("On-chain Evidence Links", () => {
   it("builds a BaseScan URL for a real transaction hash", () => {
     const engine = require("./services/OnchainExecutionEngine");

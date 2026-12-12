@@ -2188,15 +2188,90 @@ function generateFallbackAgentVote(agentType, contextStr) {
 
 const EXIT_TIMES = {
   'SPOT LONG':6*60000,'SPOT SHORT':6*60000,  // +20% hold for trend capture
-  'YIELD FARM':30*60000,'PERP LONG':10*60000,'PERP SHORT':10*60000,'HOLD':0
+  'YIELD FARM':30*60000,'PERP LONG':10*60000,'PERP SHORT':10*60000,'HOLD':0,
+  'FLASHLOAN ARB':0 // atomic: opens and closes in the same tick, no hold
 };
-// Base gas costs per strategy (USD)
+// Base gas costs per strategy (USD). FLASHLOAN ARB is gas-heavy: a
+// multi-hop borrow/swap/repay transaction, ~$0.003 on Base at current
+// prices — small in dollars, brutal against a $1 stake, which is the
+// honest economics of micro flashloans.
 const GAS_COSTS_BASE = {
   'SPOT LONG':0.0005,'SPOT SHORT':0.00075,'YIELD FARM':0.0015,
-  'PERP LONG':0.001,'PERP SHORT':0.001,'HOLD':0
+  'PERP LONG':0.001,'PERP SHORT':0.001,'HOLD':0,'FLASHLOAN ARB':0.003
 };
-// Spread penalty (basis points per leg) — micro-scale friendly
-const SPREAD_BPS = { 'SPOT LONG':3,'SPOT SHORT':4,'YIELD FARM':2,'PERP LONG':5,'PERP SHORT':5,'HOLD':0 };
+// Spread penalty (basis points per leg) — micro-scale friendly.
+// FLASHLOAN ARB pays it on the borrowed notional (see below), not the stake.
+const SPREAD_BPS = { 'SPOT LONG':3,'SPOT SHORT':4,'YIELD FARM':2,'PERP LONG':5,'PERP SHORT':5,'HOLD':0,'FLASHLOAN ARB':2 };
+
+// ── Variable hold times per bot personality (2026-12-13, Dan) ──
+// Hold time is a strategy dimension the ELO tournament can sort: the same
+// SPOT LONG is a 2-minute scalp for an AGGRESSIVE bot and a 24-minute
+// position for a CONSERVATIVE one. BALANCED keeps the original EXIT_TIMES
+// bases (SPOT 6 / PERP 10 / YIELD 30); the other personalities scale from
+// there. Whole minutes only, so the countdown overlay and the
+// "TIME +Xm" close reason stay exact. FLASHLOAN ARB and HOLD are always 0.
+const HOLD_MINUTES = {
+  AGGRESSIVE:   { SPOT: 2,  PERP: 3,  'YIELD FARM': 10 },
+  MOMENTUM:     { SPOT: 3,  PERP: 5,  'YIELD FARM': 15 },
+  BALANCED:     { SPOT: 6,  PERP: 10, 'YIELD FARM': 30 },
+  CONTRARIAN:   { SPOT: 10, PERP: 15, 'YIELD FARM': 45 },
+  CONSERVATIVE: { SPOT: 24, PERP: 40, 'YIELD FARM': 120 }
+};
+function holdMsFor(method, personality) {
+  if (!method || method === 'HOLD' || method === 'FLASHLOAN ARB') return 0;
+  const table = HOLD_MINUTES[personality] || HOLD_MINUTES.BALANCED;
+  const family = method.includes('PERP') ? 'PERP'
+    : method === 'YIELD FARM' ? 'YIELD FARM' : 'SPOT';
+  const mins = table[family];
+  return (typeof mins === 'number' ? mins : (EXIT_TIMES[method] || 6 * 60000) / 60000) * 60000;
+}
+
+// ── FLASHLOAN ARB: instant paper method (2026-12-13, Dan) ──
+// A real flashloan arbitrage is atomic — borrow, swap across venues,
+// repay, all inside one transaction — so this method opens and closes in
+// the same tick with no hold timer. Paper only: it never routes to the
+// on-chain execution path (guarded in spinBot).
+//
+// P&L model, deliberately honest. The app's own flash-loan scanner has
+// observed no viable edge on the routes it covers and the quant lab is
+// 0/118, so this is NOT a money printer: expected value after costs is
+// negative, with occasional small wins when a simulated dislocation is
+// wide enough. The stake is treated as margin for a borrowed notional
+// capped at 50x the stake (a paper simplification of route depth — $50
+// on a $1 bet). Gross capture = notional x spread; costs are the
+// Aave-style flashloan fee (5bps of notional), gas (GAS_COSTS_BASE,
+// fixed dollars) and spread/slippage on the notional (SPREAD_BPS),
+// all charged through computeCosts.
+const FLASHLOAN_NOTIONAL_MULT = 50;
+const FLASHLOAN_FEE_BPS = 5; // Aave-style premium on borrowed amount
+// How often a consensus trade becomes a flashloan attempt instead, by
+// personality. Occasional, not every spin; never in Crucible mode
+// (latency-tolerant SPOT/HOLD only) and never replacing a HOLD.
+const FLASHLOAN_CHANCE = {
+  AGGRESSIVE: 0.12, MOMENTUM: 0.09, BALANCED: 0.07,
+  CONTRARIAN: 0.06, CONSERVATIVE: 0.04
+};
+function maybeFlashloanArb(method, personality, crucible, rng) {
+  if (crucible || !method || method === 'HOLD' || method === 'FLASHLOAN ARB') return method;
+  const chance = FLASHLOAN_CHANCE[personality] ?? FLASHLOAN_CHANCE.BALANCED;
+  return (rng || Math.random)() < chance ? 'FLASHLOAN ARB' : method;
+}
+// Simulated cross-venue spread in bps. Mixture matching the scanner's
+// evidence: usually a few bps (nowhere near enough to clear fee+gas),
+// sometimes wider, rarely a real dislocation. Mean ~5bps against ~7bps
+// of proportional costs plus fixed gas — negative EV by design.
+function simulateFlashloanSpreadBps(rng) {
+  const rand = rng || Math.random;
+  // Box–Muller normal draw.
+  const gauss = (mean, sd) => {
+    const u = Math.max(rand(), 1e-9), v = rand();
+    return mean + sd * Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
+  };
+  const roll = rand();
+  if (roll < 0.60) return gauss(2, 3);    // efficient market, no edge
+  if (roll < 0.90) return gauss(7, 5);    // wider, still usually short
+  return gauss(18, 8);                    // rare dislocation
+}
 
 const COINGECKO_IDS = {
   'ETH':'ethereum','BTC':'bitcoin','SOL':'solana','MATIC':'matic-network',
@@ -2346,6 +2421,7 @@ const TOKENS=[
 const METHODS_V1=[
   {e:'📈',l:'SPOT ↑'},{e:'📉',l:'SPOT ↓'},{e:'🌾',l:'YIELD'},
   {e:'🎯',l:'PERP ↑'},{e:'🎯',l:'PERP ↓'},{e:'🧠',l:'HOLD'},
+  {e:'⚡',l:'FLASH'},
 ];
 // Reel 3 symbols: the consensus verdict — what the agents actually decided.
 // NOT a repeat of the token (the old reel 3 pool was TOKENS.slice(0,6),
@@ -2454,6 +2530,35 @@ setInterval(refreshLiveFunding, 5 * 60 * 1000);
 refreshLiveFunding();
 
 function computeCosts(method, bet, volumeUsd, multiplier=1.0, symbol, holdMs) {
+  // FLASHLOAN ARB: costs scale with the borrowed notional, not the stake.
+  // Fee is the Aave-style 5bps premium on the borrowed amount; gas is the
+  // fixed-dollar multi-hop transaction cost; spread/slippage is charged
+  // on the notional at SPREAD_BPS. On a $1 bet that is ~$0.025 fee +
+  // $0.003 gas + $0.010 spread = ~$0.038 against a mean simulated spread
+  // capture of ~$0.026 — negative expected value, as the scanner evidence
+  // says it should be. Zero spread therefore always loses.
+  if (method === 'FLASHLOAN ARB') {
+    const notional = bet * FLASHLOAN_NOTIONAL_MULT;
+    const gas = GAS_COSTS_BASE['FLASHLOAN ARB'];
+    const flashloanFee = notional * FLASHLOAN_FEE_BPS / 10000;
+    const spreadCost = notional * SPREAD_BPS['FLASHLOAN ARB'] / 10000;
+    const slippagePct = Math.max(0.0001, Math.min(0.1, Math.sqrt(notional/(volumeUsd||1e9)) * 2));
+    const slippageCost = notional * slippagePct / 100;
+    const totalRaw = gas + flashloanFee + spreadCost + slippageCost;
+    const totalCost = Math.min(totalRaw, bet * 0.5) * multiplier;
+    return {
+      gas: gas * multiplier,
+      slippagePct,
+      slippage: slippageCost * multiplier,
+      spread: spreadCost * multiplier,
+      flashloanFee: flashloanFee * multiplier,
+      notional,
+      funding: null,
+      fundingAvailable: false,
+      fundingRate: null,
+      total: totalCost
+    };
+  }
 const gasBase = 0.00025; // $0.00025 for $1 bet (optimized DEX)
   const slippagePct = Math.max(0.0001, Math.min(0.1, Math.sqrt(bet/(volumeUsd||1e9)) * 2));
   const slippageCost = bet * slippagePct / 100;
@@ -2531,7 +2636,12 @@ async function openPosition(bot, decision, entryPrice, bet, volumeUsd, priceChan
     return null;
   }
 
-  const costs = computeCosts(decision.method, bet, volumeUsd, 1.0, bot.token, EXIT_TIMES[decision.method]);
+  // Hold time varies by bot personality (see HOLD_MINUTES): an AGGRESSIVE
+  // scalp and a CONSERVATIVE position are different strategies and ELO
+  // should get to sort them. FLASHLOAN ARB is 0 — it settles instantly
+  // below and never starts a timer.
+  const exitDuration = holdMsFor(decision.method, bot.personality);
+  const costs = computeCosts(decision.method, bet, volumeUsd, 1.0, bot.token, exitDuration);
   const isShort = decision.method.includes('SHORT');
 
   const pos = {
@@ -2541,8 +2651,8 @@ async function openPosition(bot, decision, entryPrice, bet, volumeUsd, priceChan
     entryPrice, bet, volumeUsd,
     priceChangePct15m,
     costs,
-    exitTime: Date.now()+EXIT_TIMES[decision.method],
-    exitDuration: EXIT_TIMES[decision.method],
+    exitTime: Date.now()+exitDuration,
+    exitDuration,
     reasoning: decision.reasoning,
     strategy_detail: decision.strategy_detail,
     regime: decision.regime||'UNKNOWN',
@@ -2570,7 +2680,7 @@ async function openPosition(bot, decision, entryPrice, bet, volumeUsd, priceChan
   const methodEmoji = {
     'SPOT LONG':'📈', 'SPOT SHORT':'📉',
     'PERP LONG':'🚀', 'PERP SHORT':'💥',
-    'YIELD FARM':'🌾'
+    'YIELD FARM':'🌾', 'FLASHLOAN ARB':'⚡'
   }[decision.method] || '📊';
   bot.lastTrade = {
     token: decision.token,
@@ -2617,6 +2727,24 @@ async function openPosition(bot, decision, entryPrice, bet, volumeUsd, priceChan
   // though positions were open and ticking.
   addToLog(pos);
   updateBotPnl(bot); // refresh the card's open-stake title on open, not only on close
+  // FLASHLOAN ARB settles atomically: borrow/swap/repay in one tick, so
+  // the position closes immediately through the normal close path (log
+  // row flips OPEN→CLOSED, balance and ELO update) with no exit timer
+  // and no live-P&L ticker left running. The simulated spread is baked
+  // into an exit price scaled by the notional multiple, so checkExit's
+  // rawPnl = bet x price-delta equals notional x spread. Costs (fee,
+  // gas, spread) were already charged in computeCosts.
+  if (decision.method === 'FLASHLOAN ARB') {
+    const spreadBps = simulateFlashloanSpreadBps();
+    pos.flashloan = {
+      spreadBps,
+      notional: bet * FLASHLOAN_NOTIONAL_MULT,
+      exitPrice: entryPrice * (1 + FLASHLOAN_NOTIONAL_MULT * spreadBps / 10000)
+    };
+    pos._earlyExitReason = 'FLASHLOAN INSTANT';
+    await checkExit(pos, bot);
+    return pos;
+  }
   // Time exit: SL/TP alone can leave a position open for weeks (defaults are
   // −20%/+50%), pinning the bet and freezing the log at OPEN. A position that
   // is still open at exitTime closes at the live quote then. The overlay
@@ -2634,7 +2762,7 @@ async function openPosition(bot, decision, entryPrice, bet, volumeUsd, priceChan
     }
     pos._earlyExitReason = 'TIME +' + Math.round((pos.exitDuration||0)/60000) + 'm';
     checkExit(pos, bot);
-  }, pos.exitDuration || EXIT_TIMES[decision.method] || 6*60000);
+  }, pos.exitDuration || holdMsFor(decision.method, bot.personality) || 6*60000);
   // NOTE: the timer above IS a forced exit at exitTime — it closes the
   // position at the live quote once its clock runs out. (An older NOTE here
   // claimed it was an elapsed-time display only and that a trade ends only
@@ -2764,7 +2892,11 @@ async function checkExit(pos, bot) {
   // Without this the same trade closed twice — balance credited twice, ELO
   // fed twice, and the ledger upsert hid it. Set BEFORE the first await.
   pos._closing=true;
-  const exitPrice=await getLivePrice(pos.token);
+  // FLASHLOAN ARB already settled atomically at open: its exit price is
+  // the simulated spread capture, not a live quote.
+  const exitPrice = (pos.method === 'FLASHLOAN ARB' && pos.flashloan)
+    ? pos.flashloan.exitPrice
+    : await getLivePrice(pos.token);
   // A missing quote is NOT a reason to end the trade, and it must not lose
   // the close either: clear the single-flight flag so the next tick or the
   // re-armed time-exit can try again. The time-exit timer (openPosition)
@@ -2861,7 +2993,7 @@ function showOpenOverlay(botId, pos) {
   setVal('opEntry-'+botId,'Entry: '+fmtUSD(pos.entryPrice, pos.entryPrice<1?6:2));
   const el=document.getElementById('opLivePnl-'+botId); if(el){el.textContent='…';el.className='op-live-pnl pend';}
   const exitM=Math.round(pos.exitDuration/60000);
-  setVal('opTimer-'+botId,`Closes in ${exitM}:00`);
+  setVal('opTimer-'+botId,pos.method==='FLASHLOAN ARB'?'⚡ Instant settle':`Closes in ${exitM}:00`);
   setVal('opExit-'+botId,`−${fmtSmallUsd(pos.costs.total)} gas+slip+spread`);
   ov.classList.add('show');
 }
@@ -2888,7 +3020,7 @@ function showExitResult(pos, bot) {
   detEl.innerHTML=
     `${escapeHTML(pos.method)} · ${escapeHTML(pos.token)} (${escapeHTML(pos.direction)}) <span class="regime-badge regime-${escapeHTML(pos.regime||'chop').toLowerCase()}">${escapeHTML(pos.regime||'?')}</span><br>`+
     `${fmtUSD(pos.entryPrice, pos.entryPrice<1?5:2)} → ${fmtUSD(pos.exitPrice, pos.exitPrice<1?5:2)} (${pricePct}%)<br>`+
-    `<span style="color:#555">Gas ${fmtUSD(pos.costs.gas, 2)} · Slip ${pos.costs.slippagePct.toFixed(2)}% · Spread ${fmtUSD(pos.costs.spread, 2)}${pos.method.includes('PERP') ? ` · Funding ${pos.costs.fundingAvailable ? fmtUSD(pos.costs.funding, 2) : 'n/a'}` : ''}</span>`+
+    `<span style="color:#555">Gas ${fmtUSD(pos.costs.gas, 2)} · Slip ${pos.costs.slippagePct.toFixed(2)}% · Spread ${fmtUSD(pos.costs.spread, 2)}${pos.method.includes('PERP') ? ` · Funding ${pos.costs.fundingAvailable ? fmtUSD(pos.costs.funding, 2) : 'n/a'}` : ''}${pos.method==='FLASHLOAN ARB'&&pos.flashloan ? ` · Fee ${fmtUSD(pos.costs.flashloanFee||0, 4)} · Spread captured ${pos.flashloan.spreadBps.toFixed(1)}bps on ${fmtUSD(pos.flashloan.notional, 0)} notional` : ''}</span>`+
     (pos.polSignal&&pos.polSignal.signal!=='NEUTRAL'?`<br><span style="color:#888;font-size:7px">🏛️ Pol: ${escapeHTML(pos.polSignal.reasoning)}</span>`:'')+
     // Truthful close reason + ELO movement: the card used to show only the
     // P&L, so the learning the trade caused was invisible on the machine.
@@ -6167,7 +6299,7 @@ async function spinBot(id){
 
   setVal('mpv0-'+id,decision.token);
   setVal('mpv1-'+id,decision.method==='HOLD'?'🧠 HOLD':decision.method);
-  const exitM=decision.method==='HOLD'?'—':Math.round(EXIT_TIMES[decision.method]/60000)+'m';
+  const exitM=decision.method==='HOLD'?'—':decision.method==='FLASHLOAN ARB'?'instant':Math.round(holdMsFor(decision.method,bot.personality)/60000)+'m';
   setVal('mpv2-'+id,exitM);
   ['mp0-','mp1-','mp2-'].forEach(pfx=>{document.getElementById(pfx+id)?.classList.add('lit');setTimeout(()=>document.getElementById(pfx+id)?.classList.remove('lit'),1200);});
   const tick=document.getElementById('mtick-'+id);
@@ -6207,7 +6339,9 @@ async function spinBot(id){
     // silently paper-traded forever even with AUTO on.
     const mmConnected = (typeof WalletCore !== 'undefined' && WalletCore.state
         && WalletCore.state.connected && WalletCore.state.address);
-    if (((window.isPrivyConnected && window.isPrivyConnected()) || mmConnected) && !decision.method.includes('PAPER')) {
+    // FLASHLOAN ARB is a paper-only instant method: it must never
+    // route to the on-chain engine, connected wallet or not.
+    if (((window.isPrivyConnected && window.isPrivyConnected()) || mmConnected) && !decision.method.includes('PAPER') && decision.method !== 'FLASHLOAN ARB') {
         console.log('[Arena] Routing to On-Chain Execution Engine...');
         try {
             onchain = await window.executeOnChainTrade({
@@ -6595,7 +6729,7 @@ async function runEnsemble(marketData, bet, botId, politicianData, bot){
     targetToken=(selectedCoin?.symbol||'eth').toUpperCase();
   }
 
-  const allowedMethods=crucibleMode?'SPOT LONG, SPOT SHORT, or HOLD':'SPOT LONG, SPOT SHORT, YIELD FARM, PERP LONG, PERP SHORT, or HOLD';
+  const allowedMethods=crucibleMode?'SPOT LONG, SPOT SHORT, or HOLD':'SPOT LONG, SPOT SHORT, YIELD FARM, PERP LONG, PERP SHORT, FLASHLOAN ARB, or HOLD';
 
   // Politician signal for target token
   const polSignal=getPoliticianSignalForToken(politicianData||[],targetToken);
@@ -6721,6 +6855,11 @@ async function runEnsemble(marketData, bet, botId, politicianData, bot){
   // regime). A missing server regime means the gate is skipped, recorded
   // as such — an unknown regime cannot veto.
   function gateMethod(method) {
+    // FLASHLOAN ARB is regime-neutral (atomic cross-venue spread, no
+    // directional exposure) and paper-only, so the trend-regime gate
+    // does not apply to it. Crucible still excludes it via validMethods
+    // and maybeFlashloanArb.
+    if (method === 'FLASHLOAN ARB') return { method, gated: false };
     if (crucibleMode || !serverRegime) return { method, gated: false };
     const allowed = serverRegime.allowedMethods || [];
     if (allowed.includes(method)) return { method, gated: false };
@@ -6818,10 +6957,10 @@ LEARNING MODEL RECOMMENDATION: ${regimeBestStrat ? `In ${decisionRegime} regime,
 
 Available: ${allowedMethods}
 
-CRITICAL: The agents already passed the consensus gate — your job is to pick the execution method for the ${direction} consensus, not to re-vote. Return HOLD only if the votes directly contradict each other. When in doubt, execute SPOT ${direction}.
+CRITICAL: The agents already passed the consensus gate — your job is to pick the execution method for the ${direction} consensus, not to re-vote. Return HOLD only if the votes directly contradict each other. When in doubt, execute SPOT ${direction}. FLASHLOAN ARB is an instant atomic spread trade with negative expected value after fees unless the dislocation is exceptional — pick it rarely, at most occasionally.
 
 Respond ONLY with JSON:
-{"token":"${targetToken}","method":"SPOT LONG|SPOT SHORT|YIELD FARM|PERP LONG|PERP SHORT|HOLD","reasoning":"max 65 chars","strategy_detail":"max 85 chars"}`;
+{"token":"${targetToken}","method":"SPOT LONG|SPOT SHORT|YIELD FARM|PERP LONG|PERP SHORT|FLASHLOAN ARB|HOLD","reasoning":"max 65 chars","strategy_detail":"max 85 chars"}`;
 
   // Circuit breaker: if API is in cooldown, skip synthesis and use deterministic fallback
   if(API_CB.isOpen() || !getSessionId()){
@@ -6838,6 +6977,12 @@ Respond ONLY with JSON:
     let method = direction === 'LONG' ? methods_long[0] : methods_short[0];
     const gatedFb = gateMethod(method);
     if (gatedFb.gated) method = 'HOLD';
+    // Occasionally the bot attempts an atomic flashloan arb instead of
+    // the directional trade (see FLASHLOAN_CHANCE). Paper, instant.
+    const fbFlash = maybeFlashloanArb(method, bot?.personality, crucibleMode);
+    if (fbFlash === 'FLASHLOAN ARB') {
+      return{token:targetToken,method:fbFlash,reasoning:`Flash-loan arb attempt (${bot?.personality||'BALANCED'})`,strategy_detail:'Atomic spread check — instant settle, paper.',ensemble:allResults,regime:decisionRegime,polSignal};
+    }
     return{token:targetToken,method,reasoning:gatedFb.gated ? gatedFb.reason : `${maxVotes}/${VOTER_COUNT} voting agents agree (${bot?.personality||'BALANCED'})`,strategy_detail:gatedFb.gated ? 'Regime gate → HOLD.' : 'Rule-based execution.',ensemble:allResults,regime:decisionRegime,regimeGate:gatedFb.gated ? { vetoed: direction === 'LONG' ? methods_long[0] : methods_short[0], regime: serverRegime.regime } : null,polSignal};
   }
 
@@ -6861,12 +7006,26 @@ Respond ONLY with JSON:
     // may hold when the votes don't justify a trade. Only an unknown or
     // invalid method falls back to HOLD — never to a forced trade.
     let method = parsed.method || 'HOLD';
-    const validMethods = crucibleMode ? ['SPOT LONG','SPOT SHORT','HOLD'] : ['SPOT LONG','SPOT SHORT','YIELD FARM','PERP LONG','PERP SHORT','HOLD'];
+    const validMethods = crucibleMode ? ['SPOT LONG','SPOT SHORT','HOLD'] : ['SPOT LONG','SPOT SHORT','YIELD FARM','PERP LONG','PERP SHORT','FLASHLOAN ARB','HOLD'];
     if(!validMethods.includes(method)) {
       method = 'HOLD';
     }
     const gatedSynth = gateMethod(method);
     if (gatedSynth.gated) method = 'HOLD';
+    // Same occasional flashloan attempt as the fallback path, unless
+    // synthesis already chose it.
+    const synthFlash = maybeFlashloanArb(method, bot?.personality, crucibleMode);
+    if (synthFlash === 'FLASHLOAN ARB' && method !== 'FLASHLOAN ARB') {
+      return{
+        token: targetToken,
+        method: synthFlash,
+        reasoning: `Flash-loan arb attempt (${bot?.personality||'BALANCED'})`,
+        strategy_detail: 'Atomic spread check — instant settle, paper.',
+        ensemble: allResults,
+        regime: decisionRegime,
+        polSignal
+      };
+    }
 
     return{
       token:parsed.token||targetToken,
@@ -6883,6 +7042,10 @@ Respond ONLY with JSON:
     let method=direction==='LONG'?'SPOT LONG':'SPOT SHORT';
     const gatedCatch = gateMethod(method);
     if (gatedCatch.gated) method = 'HOLD';
+    const catchFlash = maybeFlashloanArb(method, bot?.personality, crucibleMode);
+    if (catchFlash === 'FLASHLOAN ARB') {
+      return{token:targetToken,method:catchFlash,reasoning:`Flash-loan arb attempt (${bot?.personality||'BALANCED'})`,strategy_detail:'Atomic spread check — instant settle, paper.',ensemble:allResults,regime:decisionRegime};
+    }
     return{token:targetToken,method,reasoning:gatedCatch.gated ? gatedCatch.reason : `${maxVotes}/${VOTER_COUNT} voting agents agree`,strategy_detail:gatedCatch.gated ? 'Regime gate → HOLD.' : 'Consensus trade.',ensemble:allResults,regime:decisionRegime,regimeGate:gatedCatch.gated ? { vetoed: direction==='LONG'?'SPOT LONG':'SPOT SHORT', regime: serverRegime.regime } : null};
   }
 }
@@ -8327,7 +8490,7 @@ async function callAI(marketData, bet, botId, bot){
 async function animateReels(id,decision){
   const IH=36;
   const ti=Math.max(0,TOKENS.findIndex(t=>t.l===decision.token)%10);
-  const mi={'SPOT LONG':0,'SPOT SHORT':1,'YIELD FARM':2,'PERP LONG':3,'PERP SHORT':4,'HOLD':5}[decision.method]??0;
+  const mi={'SPOT LONG':0,'SPOT SHORT':1,'YIELD FARM':2,'PERP LONG':3,'PERP SHORT':4,'HOLD':5,'FLASHLOAN ARB':6}[decision.method]??0;
   // Reel 3 shows the consensus verdict (what the agents actually decided):
   // LONG / SHORT / HOLD — not a token repeat.
   const vi=decision.method==='HOLD'?2:(decision.method.includes('SHORT')?1:0);

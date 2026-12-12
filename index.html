@@ -2479,21 +2479,40 @@ async function getLivePrice(symbol) {
   inFlightRequests.set(reqKey, p);
   return p;
 }
+let marketFetchFailedAt = 0;
 async function getMarketData() {
   const now=Date.now();
   if(marketCache&&now-marketCacheTime<15000) return marketCache;  // 15s cache
+  // Negative cache: after a failed fetch, serve stale/empty for 15s
+  // instead of every bot re-hammering a rate-limited CoinGecko.
+  if(now-marketFetchFailedAt<15000) return marketCache||[];
 
   // Request deduplication
   if (inFlightRequests.has('marketData')) return inFlightRequests.get('marketData');
 
   const p = (async () => {
     try {
-      const r=await fetch('https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&order=percent_change_24h_desc&per_page=30&sparkline=false');
-      marketCache=await r.json();
+      // Hard timeout: a stalled CoinGecko response used to block every
+      // bot's spin forever (all deduped onto this one promise) — bots
+      // sat on "Fetching data…" and never traded (13 Dec 2026).
+      const ctl = new AbortController();
+      const timer = setTimeout(() => ctl.abort(), 6000);
+      let data;
+      try {
+        const r=await fetch('https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&order=percent_change_24h_desc&per_page=30&sparkline=false', { signal: ctl.signal });
+        data=await r.json();
+      } finally { clearTimeout(timer); }
+      // Rate-limit/error bodies are objects, not arrays — never poison
+      // the cache with one (downstream expects an array).
+      if (!Array.isArray(data)) throw new Error('CoinGecko markets: non-array response');
+      marketCache=data;
       // Update O(1) lookup map
       marketMap = new Map(marketCache.map(c => [c.symbol.toLowerCase(), c]));
-      marketCacheTime=now;
-    } catch(e){ marketCache=marketCache||[]; }
+      marketCacheTime=Date.now();
+    } catch(e){
+      marketFetchFailedAt=Date.now();
+      marketCache=marketCache||[];
+    }
     inFlightRequests.delete('marketData');
     return marketCache;
   })();
@@ -6419,18 +6438,29 @@ const CRYPTO_TO_EQUITY = {
 };
 let polCache = null, polCacheTime = 0;
 
+let polFetchFailedAt = 0;
 async function fetchPoliticianFilings(){
   const now=Date.now();
   if(polCache&&now-polCacheTime<5*60000) return polCache;
+  // Negative cache: don't re-fetch a failing/stalling S3 file every spin.
+  if(now-polFetchFailedAt<60000) return polCache||[];
 
   // Request deduplication
   if (inFlightRequests.has('polFilings')) return inFlightRequests.get('polFilings');
 
   const p = (async () => {
     try{
-      // House Stock Watcher — public S3, no auth needed
-      const r=await fetch('https://house-stock-watcher-data.s3-us-west-2.amazonaws.com/data/all_transactions.json');
-      const data=await r.json();
+      // House Stock Watcher — public S3, no auth needed. Hard timeout:
+      // this fetch sits in the spin path (callAI awaits it), so a stall
+      // here froze every bot on "Fetching data…" (13 Dec 2026).
+      const ctl = new AbortController();
+      const timer = setTimeout(() => ctl.abort(), 8000);
+      let data;
+      try {
+        const r=await fetch('https://house-stock-watcher-data.s3-us-west-2.amazonaws.com/data/all_transactions.json', { signal: ctl.signal });
+        data=await r.json();
+      } finally { clearTimeout(timer); }
+      if (!Array.isArray(data)) throw new Error('Politician filings: non-array response');
       // Get last 90 days, sort by recency
       const cutoff=new Date(); cutoff.setDate(cutoff.getDate()-90);
       polCache=data
@@ -6441,8 +6471,9 @@ async function fetchPoliticianFilings(){
       renderPolFeed(polCache.slice(0,8));
       return polCache;
     }catch(e){
+      polFetchFailedAt=Date.now();
       // Fallback: return empty, agent will note data unavailable
-      return [];
+      return polCache||[];
     } finally {
       inFlightRequests.delete('polFilings');
     }

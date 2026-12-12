@@ -211,11 +211,29 @@ async function readChainBalances() {
     if (!onchainEngine.initialized || !onchainEngine.provider) {
         await onchainEngine.initialize();
     }
+    // Paper/demo deployments have no oracle key, so initialize() can leave
+    // provider/signer null permanently. That is "balances unknown", not a
+    // crash: return nulls so callers report unknown instead of the whole
+    // accounting endpoint 500ing for every demo user.
+    if (!onchainEngine.provider || !onchainEngine.signer) {
+        const unknown = {};
+        for (const s of SEED_SYMBOLS) unknown[s] = null;
+        unknown.ETH = null;
+        return unknown;
+    }
     const out = {};
     for (const s of SEED_SYMBOLS) {
-        out[s] = await onchainEngine.getTokenBalance(s);
+        try {
+            out[s] = await onchainEngine.getTokenBalance(s);
+        } catch (e) {
+            out[s] = null;
+        }
     }
-    out.ETH = ethers.formatEther(await onchainEngine.provider.getBalance(onchainEngine.signer.address));
+    try {
+        out.ETH = ethers.formatEther(await onchainEngine.provider.getBalance(onchainEngine.signer.address));
+    } catch (e) {
+        out.ETH = null;
+    }
     return out;
 }
 
@@ -2265,12 +2283,15 @@ app.post('/api/admin/risk/drawdown-clear', (req, res) => {
     res.json({ success: true, ...riskService.clearDrawdownReview() });
 });
 
-// Per-IP backstop on the shared Groq key: a decision round uses 5 LLM
-// calls (4 agents + synthesis), so 60 per 15 minutes still leaves room
-// for a dozen rounds while stopping one client flooding the key.
+// Per-IP backstop on the shared Groq key. A decision round uses 5 LLM
+// calls (4 agents + synthesis) and 5 bots auto-spinning cycle roughly
+// every 10-20s, so the old 60/15min cap was exhausted in ~15 seconds of
+// auto-spin and every agent fell back to HOLD "No signal" — the floor
+// froze. 900/15min (60/min) supports a full 5-bot floor while still
+// stopping one client flooding the key; Groq's own quota is the real cap.
 const llmProxyLimiter = rateLimit({
     windowMs: 15 * 60 * 1000, // 15 minutes
-    max: 60,
+    max: 900,
     standardHeaders: true,
     legacyHeaders: false,
     message: { success: false, error: 'Too many AI requests, please try again later.' }

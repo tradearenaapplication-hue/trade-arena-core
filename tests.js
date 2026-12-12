@@ -4082,10 +4082,13 @@ describe("ELO Workflow — Deterministic Fallback & Consensus", () => {
     expect(fnSource.includes("No 24h price data")).toBe(true);
   });
 
-  it("returns HOLD on failed consensus and lets the synthesis agent hold", () => {
+  it("returns HOLD on failed consensus; synthesis executes the consensus that passed", () => {
     expect(html).toContain("return { token: targetToken, method: 'HOLD', reasoning: `Consensus too weak");
     expect(html.includes("NEVER return HOLD")).toBe(false);
-    expect(html).toContain("You may return HOLD if the votes do not justify a trade");
+    // 2026-12-12 (Dan: open more positions): synthesis no longer re-votes
+    // HOLD after the gate passed — it picks the execution method, holding
+    // only on directly contradictory votes.
+    expect(html).toContain("Return HOLD only if the votes directly contradict each other");
     expect(html).toContain("if (decision.method === 'HOLD') {");
     expect(html).toContain("if (decision && decision.method === 'HOLD') return null;");
   });

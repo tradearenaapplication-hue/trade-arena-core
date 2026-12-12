@@ -2138,6 +2138,10 @@ function generateFallbackAgentVote(agentType, contextStr) {
   const isPositive = change24h > 0;
   const isStrong = Math.abs(change24h) > 3;
   const isVeryStrong = Math.abs(change24h) > 7;
+  // Moderate moves still vote direction (2026-12-12): with the old >3% bar
+  // the fallback froze the whole floor in any quiet market — every agent
+  // HOLD, no positions, empty log. Conviction scales with the move instead.
+  const isModerate = Math.abs(change24h) > 0.8;
   const baseVote = isPositive ? 'LONG' : 'SHORT';
 
   // No usable 24h data at all: no signal, not a coin flip.
@@ -2154,20 +2158,20 @@ function generateFallbackAgentVote(agentType, contextStr) {
 
   const votes = {
     momentum: {
-      vote: isStrong ? baseVote : 'HOLD',
-      conviction: isVeryStrong ? 0.88 : isStrong ? 0.72 : 0.55,
-      reasoning: `${Math.abs(change24h).toFixed(1)}% 24h — ${isStrong?'strong':'weak'} signal`,
+      vote: isModerate ? baseVote : 'HOLD',
+      conviction: isVeryStrong ? 0.88 : isStrong ? 0.72 : isModerate ? 0.6 : 0.55,
+      reasoning: `${Math.abs(change24h).toFixed(1)}% 24h — ${isStrong?'strong':isModerate?'moderate':'weak'} signal`,
       momentum_score: Math.max(-1, Math.min(1, change24h/8))
     },
     volatility: {
-      vote: isStrong ? baseVote : 'HOLD',
-      conviction: isStrong ? 0.7 : 0.55,
-      reasoning: isVeryStrong?'High momentum regime':isStrong?'Trending':'Choppy',
-      regime: isVeryStrong?'TREND':isStrong?'TREND':'CHOP',
+      vote: isModerate ? baseVote : 'HOLD',
+      conviction: isStrong ? 0.7 : isModerate ? 0.6 : 0.55,
+      reasoning: isVeryStrong?'High momentum regime':isStrong?'Trending':isModerate?'Tradeable swing':'Choppy',
+      regime: isVeryStrong?'TREND':isStrong?'TREND':isModerate?'CHOP':'CHOP',
       volatility_ok: true
     },
     sentiment: {
-      vote: change24h > 1 ? 'LONG' : change24h < -1 ? 'SHORT' : 'HOLD',
+      vote: change24h > 0.4 ? 'LONG' : change24h < -0.4 ? 'SHORT' : 'HOLD',
       conviction: Math.abs(change24h)>3 ? 0.72 : 0.58,
       reasoning: isPositive ? 'Crowd momentum bullish' : 'Crowd momentum bearish',
       divergence: isStrong ? 'confirming' : 'neutral'
@@ -6066,11 +6070,14 @@ function toggleAuto(id){
 function scheduleAuto(bot){
   if(!bot.auto) return;
   const base=bot.autoDelay||5000;
+  // Stagger each bot's cycle (2026-12-12): five bots firing decision rounds
+  // in the same second burst 25 LLM calls at once and tripped the proxy
+  // rate limit. A randomised delay spreads the rounds across the cycle.
   bot.autoTimer=setTimeout(async()=>{
     if(!bot.auto||bot.spinning){scheduleAuto(bot);return;}
     document.getElementById('mresult-'+bot.id)?.classList.remove('show');
     await spinBot(bot.id); if(bot.auto) scheduleAuto(bot);
-  },base+Math.random()*2000);
+  },base*(0.6+Math.random()*1.4));
 }
 
 // ══════════════════════════════════════════════════════
@@ -6405,12 +6412,12 @@ function classifyRegime(coin){
 // ══════════════════════════════════════════════════════
 // SINGLE AGENT CALL — one specialist Claude prompt
 // ══════════════════════════════════════════════════════
-async function callAgent(agentType, marketSummary, token, bet, extraContext='', timeoutMs=3000){  // 3s timeout
+async function callAgent(agentType, marketSummary, token, bet, extraContext='', timeoutMs=10000){  // 10s timeout: Groq gpt-oss-120b routinely exceeds the old 3s cap, which silently turned real votes into fallback HOLDs
   const AGENTS={
     momentum:{
       icon:'🔥',name:'Momentum',
       prompt:`You are a MOMENTUM trader agent. You find directional moves with edge.
-CRITICAL: Only vote LONG/SHORT if momentum is STRONG (>2.5% move). Vote HOLD otherwise - losing money on weak signals.
+Vote LONG/SHORT when there is a real directional move (>0.8% 24h, or a clear intraday trend). Vote HOLD only when the market is genuinely flat or data is missing. A paper arena that never trades learns nothing — take the trade when the signal is there, and size your conviction honestly.
 
 MARKET DATA:
 ${marketSummary}
@@ -6419,18 +6426,17 @@ TARGET: ${token} | BET: ${fmtUSD(bet)}
 ${extraContext}
 
 Is there real momentum RIGHT NOW?
-- Strong 24h move? (>2%)
-- High volume confirming?
-- Conviction >0.7? If NO → vote HOLD and save capital.
+- Directional 24h move? (>0.8%)
+- Volume confirming?
+- Conviction >0.55? If the market is flat or data is missing → vote HOLD.
 
 Respond ONLY with JSON:
 {"vote":"LONG|SHORT|HOLD","conviction":0.5-1.0,"reasoning":"max 50 chars","momentum_score":-1.0-1.0}`
     },
     volatility:{
       icon:'🌀',name:'Volatility',
-      prompt:`You are the VOLATILITY agent. You measure tradeable swings ONLY.
-High volatility = opportunity, BUT only if you can actually execute profitably.
-If volume is low (THIN regime) or market is choppy noise → vote HOLD. Don't fight the market.
+      prompt:`You are the VOLATILITY agent. You measure tradeable swings.
+If the swing is real and volume supports execution, vote the direction. Vote HOLD only when volume is too thin to execute or the market is pure chop with no direction.
 
 MARKET DATA:
 ${marketSummary}
@@ -6438,28 +6444,27 @@ ${marketSummary}
 TARGET: ${token} | BET: ${fmtUSD(bet)}
 
 Is the volatility real (not noise)? Is volume high enough to execute?
-- Volume at least 10% of 24h? Yes → check direction
-- Conviction on direction >0.65? Yes → vote LONG/SHORT
-- If no to either → HOLD
+- Volume at least 10% of 24h? Yes → vote the direction
+- Conviction on direction >0.55? Yes → vote LONG/SHORT
+- Thin volume or directionless chop → HOLD
 
 Respond ONLY with JSON:
 {"vote":"LONG|SHORT|HOLD","conviction":0.5-1.0,"reasoning":"max 50 chars","regime":"BULL|BEAR|CHOP|HIGH_VOL","volatility_ok":true}`
     },
     sentiment:{
       icon:'📊',name:'Sentiment',
-      prompt:`You are a SENTIMENT agent. You follow crowd momentum when it's PROFITABLE, not randomly.
-CRITICAL: Only trade when sentiment is STRONG and CONFIRMED by volume/price action.
-Weak sentiment signals lose money. Default to HOLD unless conviction is 0.7+.
+      prompt:`You are a SENTIMENT agent. You follow crowd momentum.
+Vote with the crowd when sentiment has a clear direction confirmed by price/volume. Vote HOLD only when sentiment is genuinely neutral or contradictory. Size conviction honestly — 0.55 is a real vote, not a failure.
 
 MARKET DATA:
 ${marketSummary}
 
 TARGET: ${token} | BET: ${fmtUSD(bet)}
 
-What is the DOMINANT crowd sentiment? Is it strong and real?
-- Clear directional bias in price/volume? Yes
-- Conviction on direction >0.7? Yes
-- If NO to either → HOLD to save capital
+What is the DOMINANT crowd sentiment? Is it clear?
+- Clear directional bias in price/volume? Yes → vote that direction
+- Conviction >0.55? Yes → vote LONG/SHORT
+- Neutral or contradictory → HOLD
 
 Respond ONLY with JSON:
 {"vote":"LONG|SHORT|HOLD","conviction":0.5-1.0,"reasoning":"max 50 chars","divergence":"confirming|diverging|neutral"}`
@@ -6640,8 +6645,8 @@ async function runEnsemble(marketData, bet, botId, politicianData, bot){
   const edgeContext = marketMoveAbs > 3
     ? `EDGE: Market moved ${marketMove24h.toFixed(1)}% (STRONG direction). Trading WITH trend has edge.`
     : marketMoveAbs > 1.5
-    ? `EDGE: Market moved ${marketMove24h.toFixed(1)}%. Need >0.70 conviction to overcome costs.`
-    : `EDGE: Market barely moved (${marketMove24h.toFixed(1)}%). Need 0.85+ conviction AND trend alignment.`;
+    ? `EDGE: Market moved ${marketMove24h.toFixed(1)}%. Trend-aligned trades have edge; conviction >0.6 is enough.`
+    : `EDGE: Market barely moved (${marketMove24h.toFixed(1)}%). Prefer trend alignment; conviction >0.6 can still vote.`;
 
   // PROFITABILITY CHECK: Only proceed if move is large enough to overcome costs
   // With ~0.5% costs per trade, need at least 1% move to break even
@@ -6650,7 +6655,7 @@ async function runEnsemble(marketData, bet, botId, politicianData, bot){
   let extraCtx = '';
   if(targetCoin && Math.abs(targetCoin.price_change_percentage_24h || 0) < minMoveRequirement) {
     // Low volatility market - signal agents to be very cautious
-    extraCtx = `${edgeContext}\n⚠️ LOW VOLATILITY: ${targetToken} only moved ${(targetCoin.price_change_percentage_24h||0).toFixed(1)}% (need ${minMoveRequirement}%+ to cover costs). Trade only if conviction >0.85.`;
+    extraCtx = `${edgeContext}\n⚠️ LOW VOLATILITY: ${targetToken} only moved ${(targetCoin.price_change_percentage_24h||0).toFixed(1)}% (need ${minMoveRequirement}%+ to cover costs). Prefer trend-aligned trades; conviction >0.6 is enough to vote.`;
   } else {
     // Adaptive context from learning model
     const adaptiveCtx = buildAdaptiveContext(targetToken, earlyRegime);
@@ -6809,7 +6814,7 @@ LEARNING MODEL RECOMMENDATION: ${regimeBestStrat ? `In ${decisionRegime} regime,
 
 Available: ${allowedMethods}
 
-CRITICAL: You may return HOLD if the votes do not justify a trade — holding to save capital is a valid outcome, and weak consensus must not be traded. If unsure, return HOLD.
+CRITICAL: The agents already passed the consensus gate — your job is to pick the execution method for the ${direction} consensus, not to re-vote. Return HOLD only if the votes directly contradict each other. When in doubt, execute SPOT ${direction}.
 
 Respond ONLY with JSON:
 {"token":"${targetToken}","method":"SPOT LONG|SPOT SHORT|YIELD FARM|PERP LONG|PERP SHORT|HOLD","reasoning":"max 65 chars","strategy_detail":"max 85 chars"}`;

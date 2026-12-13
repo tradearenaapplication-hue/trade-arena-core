@@ -269,6 +269,33 @@ class FileDatabase {
     return existing;
   }
 
+  // Clear stale orphaned OPEN paper rows: positions/timers are
+  // in-memory, so a reload/redeploy strands persisted OPEN rows with
+  // no live position/reserved stake. Paper only — on-chain rows and
+  // caller-supplied live position ids are never touched. Rows are
+  // marked ORPHANED (not deleted) so history stays auditable.
+  reconcileOrphanedOpenLogs(address, livePositionIds) {
+    if (!address || typeof address !== 'string') return { cleared: 0, skippedOnchain: 0 };
+    const cleanAddr = address.toLowerCase();
+    const live = new Set((Array.isArray(livePositionIds) ? livePositionIds : []).map(String));
+    let cleared = 0, skippedOnchain = 0;
+    for (const log of this.data.tradeLogs) {
+      if (!log || log.address !== cleanAddr) continue;
+      const status = String(log.status || (log.details && log.details.status) || '').toUpperCase();
+      if (status !== 'OPEN') continue;
+      if (live.has(String(log.positionId || log.id))) continue;
+      if (log.details && log.details.onchain) { skippedOnchain++; continue; }
+      log.status = 'ORPHANED';
+      log.details = { ...(log.details || {}), status: 'ORPHANED',
+        orphanedAt: new Date().toISOString(),
+        orphanReason: 'session ended before close; no live position/reserved stake' };
+      log.closedAt = log.closedAt || new Date().toISOString();
+      cleared++;
+    }
+    if (cleared) this.save();
+    return { cleared, skippedOnchain };
+  }
+
   getTradeLogs(address, limit = 100) {
     if (!address || typeof address !== 'string') return [];
     const cleanAddr = address.toLowerCase();

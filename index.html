@@ -2060,7 +2060,7 @@ a, button, input, select, textarea {
   <div class="global-log">
     <div class="log-title" id="logTitle">
       <span>TRADE LEDGER — REAL PRICES</span>
-      <span style="font-size:9px;color:var(--dim)" id="logCount">0 trades</span>
+      <span style="font-size:9px;color:var(--dim)" id="logCount">0 trades</span><button onclick="clearOrphanedOpenLogs().then(()=>loadTradeLogsFromDb())" title="Clear stale orphaned OPEN paper rows" style="font-size:9px;margin-left:8px;cursor:pointer">🧹 CLEAR STALE OPEN</button>
     </div>
     <div class="log-list" id="globalLog"><div class="empty-log">No trades yet.</div></div>
   </div>
@@ -2173,17 +2173,62 @@ function updateApiBreakerUI(isOpen){
 }
 const MAX_BOTS = 99;
 
+// Stablecoins are never a trade target: CONSERVATIVE picks lowest
+// volatility, which always selected USDC (~0% move) -> every agent HOLD,
+// volatility filter block, floor frozen (14 Dec 2026 live demo).
+const STABLECOIN_SYMBOLS = new Set(['USDC','USDT','USDS','DAI','FDUSD','TUSD','USDE','PYUSD','USD1','RLUSD','USDD','FRAX','LUSD','GUSD','BUSD']);
+function isStablecoinSymbol(sym){ return STABLECOIN_SYMBOLS.has(String(sym||'').toUpperCase()); }
+function selectTargetCoin(marketData, personality){
+  let rows=(marketData||[]).filter(c=>c&&c.symbol&&!isStablecoinSymbol(c.symbol));
+  if(!rows.length) return null;
+  // Tradeable movers only when any exist: a <0.8% token makes every
+  // fallback agent HOLD and fails the volatility filter — paper floor
+  // must scan coins that can actually clear costs (honest HOLD remains
+  // when the whole market is flat).
+  const movers=rows.filter(c=>Math.abs(c.price_change_percentage_24h||0)>=0.8);
+  if(movers.length) rows=movers;
+  const top=rows.slice(0,5);
+  if(personality==='AGGRESSIVE') return rows.slice(0,10).reduce((a,b)=>Math.abs(b.price_change_percentage_24h||0)>Math.abs(a.price_change_percentage_24h||0)?b:a);
+  if(personality==='CONSERVATIVE'){
+    const liquid=rows.filter(c=>c.total_volume>1e8).slice(0,20);
+    const pool=liquid.length?liquid:rows;
+    return pool.reduce((a,b)=>Math.abs(b.price_change_percentage_24h||0)<Math.abs(a.price_change_percentage_24h||0)?b:a);
+  }
+  if(personality==='MOMENTUM') return top.reduce((a,b)=>Math.abs(b.price_change_percentage_24h||0)>Math.abs(a.price_change_percentage_24h||0)?b:a);
+  if(personality==='CONTRARIAN') return rows.slice(0,15).reduce((a,b)=>(b.price_change_percentage_24h||0)<(a.price_change_percentage_24h||0)?b:a);
+  return top[0];
+}
+// DB OPEN rows whose position is not live in this session are orphans:
+// positions/timers are in-memory, the OPEN log row is persisted, so a
+// reload/redeploy strands it (37 OPEN vs 0 positions/reserved, 14 Dec).
+// They must never count as open positions or reserved stake.
+function orphanedOpenLogs(tradeLogs, livePositionIds){
+  const live=new Set((livePositionIds||[]).map(String));
+  return (tradeLogs||[]).filter(t=>{
+    const st=String(t&&(t.status||(t.details&&t.details.status))||'').toUpperCase();
+    return st==='OPEN' && !live.has(String(t.positionId||t.id));
+  });
+}
+
 // ── Rule-based fallback signal generator ──
 // Used when Anthropic API is unavailable or key not set
 // Generates real signals from market data without Claude
-function generateFallbackAgentVote(agentType, contextStr) {
+function generateFallbackAgentVote(agentType, contextStr, token) {
   // DETERMINISTIC rule-based fallback (ELO build 2026-11-20): this used to
   // be partly random coin flips on weak signals and on missing data, so the
   // "AI agents" voted randomly whenever no Claude key was set. A fallback
   // that guesses is worse than one that says nothing:
   // strong 24h moves vote with the trend, weak or missing data votes HOLD.
   // Parse 24h change from context string or market cache
-  const changeMatch = contextStr && contextStr.match(/24h:\s*([-\d.]+)%/);
+  // Parse the TARGET token's line, not the first/average coin: callers
+  // used to pass only extraContext (no 24h: line), so fallback averaged
+  // the top-5 gainers and voted on a coin nobody was trading.
+  let changeMatch = null;
+  if(contextStr && token){
+    const esc=String(token).replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+    changeMatch = contextStr.match(new RegExp('^'+esc+':[^\\n]*24h:\\s*([-\\d.]+)%','im'));
+  }
+  if(!changeMatch) changeMatch = contextStr && contextStr.match(/24h:\s*([-\d.]+)%/);
   let change24h = changeMatch ? parseFloat(changeMatch[1]) : 0;
   // Try to get better data from market cache
   if(!changeMatch && marketCache && marketCache.length) {
@@ -5639,6 +5684,19 @@ async function loadTradeLogsFromDb() {
     closedTrades.length = 0;
     closedTrades.push(...rebuilt);
     window.closedTrades = closedTrades;
+    // Surface orphaned OPEN rows honestly in the ledger; they are not
+    // live positions and reserve no stake.
+    try{
+      const orphans=orphanedOpenLogs(d.tradeLogs, openPositions.map(p=>p.id));
+      if(orphans.length) clearOrphanedOpenLogs(addr);
+      orphans.slice(-20).forEach(t=>{
+        const det=(t.details&&typeof t.details==='object')?t.details:{};
+        addToLog({id:t.positionId||t.id, botId:t.agentId||'?', token:t.symbol||'?',
+          method:det.method||t.action||'?', status:'orphaned',
+          entryPrice:det.entryPrice??null, exitPrice:null, netPnl:0});
+      });
+      if(orphans.length) console.warn('[Arena] '+orphans.length+' orphaned OPEN log rows (session ended before close) — not live positions');
+    }catch(e){ console.warn('Orphan reconcile warning:',e); }
     verifyLearningFromHistory();
     // Restored history feeds the quant report; refresh it now or it keeps
     // showing the empty in-memory state until the next close/toggle.
@@ -5646,6 +5704,22 @@ async function loadTradeLogsFromDb() {
     return true;
   } catch (e) { console.warn('Trade history restore warning:', e); return false; }
 }
+
+// Clear stale orphaned OPEN rows server-side (paper only; server skips
+// on-chain rows and any live position id we send). Dan 14 Dec 2026.
+async function clearOrphanedOpenLogs(addr){
+  try{
+    const address=addr||(typeof getCurrentUserAddress==='function'&&getCurrentUserAddress())||window.currentUserAddress;
+    if(!address) return null;
+    const res=await fetch('/api/user/tradelogs/reconcile-orphans',{method:'POST',
+      headers:{'Content-Type':'application/json','x-session-id':getSessionId()},
+      body:JSON.stringify({address, livePositionIds:openPositions.map(p=>String(p.id))})});
+    const d=await res.json();
+    if(d&&d.success&&d.cleared) console.warn('[Arena] cleared '+d.cleared+' orphaned OPEN rows');
+    return d;
+  }catch(e){ console.warn('Orphan clear failed:',e); return null; }
+}
+window.clearOrphanedOpenLogs=clearOrphanedOpenLogs;
 
 // Reconciliation (ELO build 2026-11-20): the server log is the source of
 // truth for trade history. Check the in-memory learning aggregates against
@@ -6475,9 +6549,9 @@ async function spinBot(id){
   } catch (e) {
     console.error(`[Bot #${id}] spin failed:`, e);
     const t=document.getElementById('mtick-'+id);
-    if(t) t.textContent='🚫 Spin error: ' + (e && e.message ? e.message : 'unknown') + ' — retrying on next cycle';
+    const _msg=(e&&e.message)||(typeof e==='string'?e:'')||'unknown error'; if(t) t.textContent='🚫 Spin error: ' + _msg + ' — retrying on next cycle';
     const stepEl=document.getElementById('mstep-'+id);
-    if(stepEl) stepEl.textContent='⚠️ Spin failed — see ticker';
+    if(stepEl) stepEl.textContent='⚠️ Spin failed: '+_msg;
   } finally {
     bot.spinning=false;
     const spinEl=document.getElementById('mspin-'+id);
@@ -6610,6 +6684,12 @@ async function spinBotInner(id){
   }
 
   if (decision.method === 'HOLD') {
+    // Clean no-trade, not an error: log a HOLD row (no stake, no timer,
+    // no position) so the ledger shows the spin happened and why.
+    if(stepEl) stepEl.textContent='🧠 HOLD — no trade, capital saved';
+    try{ addToLog({id:'hold-'+Date.now()+'-'+id, botId:id, token:decision.token,
+      method:'HOLD', isHold:true, status:'hold', entryPrice, exitPrice:null,
+      netPnl:0, reasoning:decision.reasoning}); }catch(e){ console.warn('HOLD log failed',e); }
     updateQuantReport();
     return;
   }
@@ -6949,12 +7029,12 @@ Respond ONLY with JSON:
   // Circuit breaker: skip API call if in cooldown (or another bot is
   // half-open probing), use fallback immediately
   if(!API_CB.mayProbe()){
-    return generateFallbackAgentVote(agentType, extraContext);
+    return generateFallbackAgentVote(agentType, marketSummary+'\n'+extraContext, token);
   }
 
   // No session → go straight to fallback, don't spam 401s
   if(!getSessionId()){
-    return generateFallbackAgentVote(agentType, extraContext);
+    return generateFallbackAgentVote(agentType, marketSummary+'\n'+extraContext, token);
   }
 
   // Timeout wrapper for API call. The in-flight promise goes into the
@@ -7000,7 +7080,7 @@ Respond ONLY with JSON:
     VOTE_CACHE.delete(cacheKey);
     if(!/try again in/i.test(e.message||'')) API_CB.recordFailure();
     console.warn(`[Agent ${agentType}] Timeout/fail → fallback`, e.message);
-    return generateFallbackAgentVote(agentType, extraContext);
+    return generateFallbackAgentVote(agentType, marketSummary+'\n'+extraContext, token);
   }
   })();
   VOTE_CACHE.set(cacheKey, { ts: Date.now(), promise: votePromise });
@@ -7023,36 +7103,10 @@ async function runEnsemble(marketData, bet, botId, politicianData, bot){
   let targetToken='ETH';
   if(marketData?.length){
     // Bot personality affects token selection diversity
-    const top = marketData.slice(0,5);
+    const top = marketData.filter(c=>!isStablecoinSymbol(c.symbol)).slice(0,5);
     summary=top.map(c=>`${c.symbol.toUpperCase()}: ${fmtUSD(c.current_price)} | 24h: ${(c.price_change_percentage_24h||0).toFixed(1)}% | Vol: ${fmtUSD((c.total_volume/1e6), 0)}M | MCap: ${fmtUSD((c.market_cap/1e9), 1)}B`).join('\n');
 
-    // Select token based on bot personality
-    let selectedCoin;
-    if(bot?.personality === 'AGGRESSIVE') {
-      // AGGRESSIVE: picks highest volatility
-      selectedCoin = marketData.slice(0, 10).reduce((a, b) =>
-        Math.abs(b.price_change_percentage_24h||0) > Math.abs(a.price_change_percentage_24h||0) ? b : a
-      );
-    } else if(bot?.personality === 'CONSERVATIVE') {
-      // CONSERVATIVE: picks lowest volatility with decent volume
-      selectedCoin = marketData.filter(c => c.total_volume > 1e8).slice(0, 20).reduce((a, b) =>
-        Math.abs(b.price_change_percentage_24h||0) < Math.abs(a.price_change_percentage_24h||0) ? b : a
-      );
-    } else if(bot?.personality === 'MOMENTUM') {
-      // MOMENTUM: strongest directional move (either way)
-      selectedCoin = top.reduce((a, b) =>
-        Math.abs(b.price_change_percentage_24h||0) > Math.abs(a.price_change_percentage_24h||0) ? b : a
-      );
-    } else if(bot?.personality === 'CONTRARIAN') {
-      // CONTRARIAN: picks against sentiment (worst performer or biggest loser)
-      selectedCoin = marketData.slice(0, 15).reduce((a, b) =>
-        (b.price_change_percentage_24h||0) < (a.price_change_percentage_24h||0) ? b : a
-      );
-    } else {
-      // BALANCED: default top performer
-      selectedCoin = top[0];
-    }
-
+    const selectedCoin = selectTargetCoin(marketData, bot?.personality);
     targetToken=(selectedCoin?.symbol||'eth').toUpperCase();
   }
 
@@ -7227,7 +7281,9 @@ async function runEnsemble(marketData, bet, botId, politicianData, bot){
   const anyStrongSignal = votingAgents.some(r => r.conviction >= 0.75 && (r.vote === 'LONG' || r.vote === 'SHORT'));
   const weightedDominant = weighted.diff > 0.85; // STRICTER threshold for profit
   const weakVotesHighConv = (maxVotes === 2 && avgConviction >= 0.75);
-  const passThreshold = (maxVotes >= personalityThreshold) || anyStrongSignal || weightedDominant || weakVotesHighConv;
+  const opposingVotes = direction==='LONG' ? shortVotes : longVotes;
+  const unanimousDirectional = maxVotes>=2 && opposingVotes===0 && avgConviction>=0.55;
+  const passThreshold = (maxVotes >= personalityThreshold) || anyStrongSignal || weightedDominant || weakVotesHighConv || unanimousDirectional;
 
   const consensusPct = maxVotes / VOTER_COUNT;
   updateConsensusBar(botId, consensusPct,
@@ -8906,7 +8962,7 @@ function renderLog(){
   if(!globalLog.length){el.innerHTML='<div class="empty-log">No trades yet.</div>';return;}
   el.innerHTML=globalLog.map(t=>{
     const isOpen=t.status==='open', isHold=t.isHold||t.method==='HOLD';
-    const pnlStr=isOpen?'OPEN':isHold?'HOLD':(t.isWin?'+':'')+fmtSmallUsd(t.netPnl);
+    const pnlStr=t.status==='orphaned'?'ORPHANED':isOpen?'OPEN':isHold?'HOLD':(t.isWin?'+':'')+fmtSmallUsd(t.netPnl);
     const pnlCls=isOpen?'open':isHold?'h':t.isWin?'p':'n';
     const ep=t.entryPrice?fmtUSD(t.entryPrice,t.entryPrice<1?5:2):'—';
     const xp=t.exitPrice?fmtUSD(t.exitPrice,t.exitPrice<1?5:2):(isOpen?'⏳':'—');

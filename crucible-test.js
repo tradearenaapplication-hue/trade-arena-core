@@ -813,7 +813,9 @@ const RegimeServiceForCrucible = (function () {
 const calculateRSI = RegimeServiceForCrucible.calculateRSI;
 const calculateATR = RegimeServiceForCrucible.calculateATR;
 const calculateSMA = RegimeServiceForCrucible.calculateSMA;
-const classifyRegime = RegimeServiceForCrucible.classifyFromIndicators;
+// Named distinctly: index.html declares a global classifyRegime(coin);
+// a same-named top-level const here is a SyntaxError in the browser.
+const classifyRegimeFromIndicators = RegimeServiceForCrucible.classifyFromIndicators;
 const buildIndicators = RegimeServiceForCrucible.buildIndicators;
 
 function getRegimeFixtures() {
@@ -829,7 +831,7 @@ function validateAllRegimes() {
   const fixtures = getRegimeFixtures();
   const results = Object.fromEntries(
     Object.entries(fixtures).map(([expected, fixture]) => {
-      const actual = classifyRegime(
+      const actual = classifyRegimeFromIndicators(
         fixture.rsi,
         fixture.atrPercent,
         fixture.price,
@@ -861,7 +863,7 @@ if (typeof window !== "undefined") {
   window.calculateRSI = calculateRSI;
   window.calculateATR = calculateATR;
   window.calculateSMA = calculateSMA;
-  window.classifyRegime = classifyRegime;
+  window.classifyRegimeFromIndicators = classifyRegimeFromIndicators;
   window.getRegimeFixtures = getRegimeFixtures;
   window.validateAllRegimes = validateAllRegimes;
   window.buildIndicators = buildIndicators;
@@ -880,7 +882,7 @@ if (typeof module !== "undefined" && module.exports) {
     calculateRSI,
     calculateATR,
     calculateSMA,
-    classifyRegime,
+    classifyRegime: classifyRegimeFromIndicators,
     getRegimeFixtures,
     validateAllRegimes,
     buildIndicators,

@@ -2112,6 +2112,95 @@ describe("positions cannot hang past exit time", () => {
   });
 });
 
+
+describe("spin HOLD failure fixes (14 Dec 2026 live demo)", () => {
+  const fs = require("fs");
+  const vm = require("vm");
+  const html = fs.readFileSync("index.html", "utf8");
+  function loadHelpers() {
+    const a = html.indexOf("const STABLECOIN_SYMBOLS");
+    const b = html.indexOf("// ── Rule-based fallback", a);
+    const c = html.indexOf("function generateFallbackAgentVote");
+    const d = html.indexOf("const EXIT_TIMES", c);
+    expect(a > 0 && b > a && c > b && d > c).toBe(true);
+    const sandbox = { console, marketCache: [], currentGas: 0, gasHardCeiling: 999 };
+    vm.createContext(sandbox);
+    vm.runInContext(html.slice(a, b) + "\n" + html.slice(c, d) +
+      "\n;({STABLECOIN_SYMBOLS,isStablecoinSymbol,selectTargetCoin,orphanedOpenLogs,generateFallbackAgentVote})", sandbox);
+    return vm.runInContext("({isStablecoinSymbol,selectTargetCoin,orphanedOpenLogs,generateFallbackAgentVote})", sandbox);
+  }
+  const market = [
+    { symbol: "usdc", price_change_percentage_24h: 0.01, total_volume: 2e10 },
+    { symbol: "usdt", price_change_percentage_24h: -0.02, total_volume: 3e10 },
+    { symbol: "eth", price_change_percentage_24h: 2.1, total_volume: 2e10 },
+    { symbol: "btc", price_change_percentage_24h: 0.9, total_volume: 3e10 },
+    { symbol: "sol", price_change_percentage_24h: -4.0, total_volume: 5e9 },
+  ];
+  it("never selects a stablecoin, CONSERVATIVE included", () => {
+    const A = loadHelpers();
+    for (const p of ["AGGRESSIVE","CONSERVATIVE","MOMENTUM","CONTRARIAN","BALANCED"]) {
+      const coin = A.selectTargetCoin(market, p);
+      expect(A.isStablecoinSymbol(coin.symbol)).toBe(false);
+    }
+    expect(A.selectTargetCoin(market, "CONSERVATIVE").symbol).toBe("btc");
+    expect(A.selectTargetCoin([{symbol:"usdc",price_change_percentage_24h:0,total_volume:1e10}], "BALANCED")).toBe(null);
+  });
+  it("fallback votes on the target token move, not top-5 average", () => {
+    const A = loadHelpers();
+    const summary = "SOL: $100 | 24h: -4.0% | Vol: $5M\nETH: $3000 | 24h: 2.1% | Vol: $9M";
+    expect(A.generateFallbackAgentVote("momentum", summary, "ETH").vote).toBe("LONG");
+    expect(A.generateFallbackAgentVote("momentum", summary, "SOL").vote).toBe("SHORT");
+    expect(A.generateFallbackAgentVote("momentum", "USDC: $1 | 24h: 0.0%", "USDC").vote).toBe("HOLD");
+  });
+  it("HOLD is a clean logged no-trade, spin errors carry a message", () => {
+    expect(html).toContain("HOLD — no trade, capital saved");
+    expect(html).toContain("isHold:true, status:'hold'");
+    expect(html).toContain("Spin failed: '+_msg");
+    expect(html).toContain("generateFallbackAgentVote(agentType, marketSummary");
+  });
+  it("CONSERVATIVE picks a tradeable mover, unanimous directional passes", () => {
+    const A = loadHelpers();
+    const flat = [
+      { symbol: "ada", price_change_percentage_24h: 0.2, total_volume: 5e9 },
+      { symbol: "btc", price_change_percentage_24h: 0.9, total_volume: 3e10 },
+      { symbol: "eth", price_change_percentage_24h: 2.1, total_volume: 2e10 },
+    ];
+    expect(A.selectTargetCoin(flat, "CONSERVATIVE").symbol).toBe("btc");
+    expect(html).toContain("unanimousDirectional");
+    expect(html).toContain("opposingVotes===0");
+  });
+  it("reconcile clears stale paper OPEN, skips live and on-chain", () => {
+    const db = require("./data/database.js");
+    const fake = { data: { tradeLogs: [
+      { id: "a", positionId: "1", address: "demo@x", status: "OPEN", details: {} },
+      { id: "b", positionId: "2", address: "demo@x", status: "OPEN", details: {} },
+      { id: "c", positionId: "3", address: "demo@x", status: "OPEN", details: { onchain: true } },
+      { id: "d", positionId: "4", address: "other@x", status: "OPEN", details: {} },
+      { id: "e", positionId: "5", address: "demo@x", status: "CLOSED", details: {} },
+    ] }, save() {} };
+    const r = db.reconcileOrphanedOpenLogs.call(fake, "demo@x", ["2"]);
+    expect(r.cleared).toBe(1);
+    expect(r.skippedOnchain).toBe(1);
+    expect(fake.data.tradeLogs[0].status).toBe("ORPHANED");
+    expect(fake.data.tradeLogs[1].status).toBe("OPEN");
+    expect(fake.data.tradeLogs[2].status).toBe("OPEN");
+    expect(html).toContain("CLEAR STALE OPEN");
+    expect(fs.readFileSync("server.js", "utf8")).toContain("/api/user/tradelogs/reconcile-orphans");
+  });
+  it("orphaned OPEN rows are not live positions", () => {
+    const A = loadHelpers();
+    const logs = [
+      { positionId: "1", status: "OPEN" },
+      { positionId: "2", status: "OPEN" },
+      { positionId: "3", status: "CLOSED" },
+      { positionId: "4", details: { status: "OPEN" } },
+    ];
+    const orphans = A.orphanedOpenLogs(logs, ["2"]);
+    expect(orphans.map(t => t.positionId).join(",")).toBe("1,4");
+    expect(html).toContain("'ORPHANED'");
+  });
+});
+
 describe("variable hold times + FLASHLOAN ARB instant method", () => {
   const fs = require("fs");
   const vm = require("vm");

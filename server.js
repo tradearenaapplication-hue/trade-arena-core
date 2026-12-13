@@ -1330,6 +1330,18 @@ app.get('/api/user/tradelogs', requireSession, requireSessionAddress, (req, res)
     }
 });
 
+app.post('/api/user/tradelogs/reconcile-orphans', requireSession, requireSessionAddress, (req, res) => {
+    try {
+        const { address, livePositionIds } = req.body || {};
+        if (!address) return res.status(400).json({ success: false, error: 'Address required' });
+        const result = db.reconcileOrphanedOpenLogs(address, livePositionIds);
+        res.json({ success: true, ...result });
+    } catch (err) {
+        console.error('Error reconciling orphaned trade logs:', err);
+        res.status(500).json({ success: false, error: 'Internal server error reconciling trade logs' });
+    }
+});
+
 /**
  * Portfolio accounting for an address.
  *

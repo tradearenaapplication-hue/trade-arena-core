@@ -591,6 +591,8 @@ a, button, input, select, textarea {
 .m-pnl.pos{color:var(--green);border-color:rgba(57,255,20,.3)}
 .m-pnl.neg{color:var(--hot);border-color:rgba(255,45,120,.3)}
 .m-ticker{font-size:7px;color:var(--cyan);max-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;opacity:.8}
+.m-cap-badge{display:none;text-align:center;padding:4px;font-family:'Bungee',display;font-size:9px;letter-spacing:1px;background:rgba(255,179,0,.94);color:#1a0800}
+.m-cap-badge.show{display:block}
 .m-close{background:none;border:none;color:var(--dim);cursor:pointer;font-size:13px;padding:0 1px;line-height:1}
 .m-close:hover{color:var(--hot)}
 .m-reels{margin:5px 9px;background:#000;border:2px solid var(--chrome);border-radius:5px;overflow:hidden;display:flex;position:relative;height:108px}
@@ -1163,7 +1165,8 @@ a, button, input, select, textarea {
   <p id="earn-payout-note" class="earn-note">Checking payout configuration…</p>
   <div id="earn-tasks"><p class="earn-empty">Connect a wallet to register and claim tasks.</p></div>
 
-  <h3 style="margin-top:14px">📊 REAL P&amp;L</h3>
+  <h3 style="margin-top:14px">📊 REAL P&amp;L (excludes paper)</h3>
+  <p class="earn-note">On-chain trades only — paper/demo trades are not counted in REAL P&amp;L.</p>
   <div id="acct-panel"><p class="earn-empty">Connect a wallet to view P&amp;L.</p></div>
 
   <h3 style="margin-top:14px">📜 TRADE LOG <span id="tl-open-count" class="earn-subcount"></span></h3>
@@ -1328,12 +1331,20 @@ a, button, input, select, textarea {
       <span style="font-size:8px;padding:1px 5px;border-radius:8px;background:rgba(0,255,231,.08);border:1px solid rgba(0,255,231,.2);color:var(--cyan);display:none" id="ghNetwork">BASE</span>
     </div>
     <div style="margin-right:4px;text-align:right;flex-shrink:0">
+      <!-- Equity, not cash: cash + stakes reserved in open trades +
+           unrealised P&L (see updateLiveBalance). Labelled visibly, not
+           just in the tooltip — an unlabelled figure read as cash-only
+           while the A$ equity total sat flat (13 Dec 2026 re-test). -->
+      <div id="ghBalanceLabel" style="font-size:8px;color:var(--dim);letter-spacing:1px">EQUITY (cash + open stakes + unrealised)</div>
       <div class="gh-balance" id="ghBalance" style="transition:color .3s">$50.00</div>
+      <div id="ghEquityBreakdown" style="font-size:8px;color:var(--dim)">Cash — · Reserved in open trades — · Unrealised —</div>
       <div class="gh-pnl pnl-pos" id="ghPnl">+$0.00 today</div>
-      <!-- Live on-chain wallet value. Kept separate from ghBalance (the
-           trading balance) so a sync never appears to change P&L. -->
-      <div id="walletChainValue" title="Live on-chain wallet value"
-           style="font-size:11px;color:var(--cyan);display:none;margin-top:2px;font-weight:600">$0.00</div>
+      <!-- Live on-chain wallet cash. Kept separate from ghBalance (equity)
+           so a sync never appears to change P&L. Labelled US$ cash-only:
+           it excludes open paper stakes and unrealised P&L, so it can sit
+           flat while equity moves (and vice versa). -->
+      <div id="walletChainValue" title="Live on-chain wallet cash in USD — excludes open paper stakes and unrealised P&L; equity above includes them"
+           style="font-size:11px;color:var(--cyan);display:none;margin-top:2px;font-weight:600">🔗 Wallet cash (on-chain): US$0.00</div>
       <div id="walletSyncStatus" style="font-size:8px;color:var(--dim);display:none;margin-top:1px">Last synced: —</div>
       <div style="display:flex;gap:4px;margin-top:3px;flex-wrap:wrap">
         <button id="taSyncWalletBtn" onclick="syncWalletNow()"
@@ -3021,7 +3032,11 @@ function updateLiveBalance(){
     const pnlEl=document.getElementById('ghPnl');
     if(balEl){
       balEl.textContent=fmtUSD(displayBalance,2);
-      balEl.title=`Cash: ${fmtUSD(balance, 2)} | Reserved in open trades: ${fmtUSD(reserved, 2)} | Unrealised: ${fmtUSD(unrealised, 2)} | Realised P&L (session): ${fmtUSD(totalPnl, 2)}`;
+      balEl.title=`Equity = Cash: ${fmtUSD(balance, 2)} + Reserved in open trades: ${fmtUSD(reserved, 2)} + Unrealised: ${fmtUSD(unrealised, 2)} | Realised P&L (session): ${fmtUSD(totalPnl, 2)}`;
+      // Visible breakdown, not tooltip-only, so the equity figure can be
+      // reconciled at a glance against the US$ wallet-cash line below it.
+      const breakdownEl=document.getElementById('ghEquityBreakdown');
+      if(breakdownEl) breakdownEl.textContent=`Cash ${fmtUSD(balance,2)} · Reserved in open trades ${fmtUSD(reserved,2)} · Unrealised ${fmtUSD(unrealised,2)}`;
       // Flash gold when unrealised is active
       balEl.style.color=unrealised>0?'var(--green)':unrealised<0?'var(--hot)':'var(--gold)';
     }
@@ -4901,7 +4916,10 @@ window.TA_syncWalletBalance = function({ usdBalance, ethBalance, holdings, addre
   // even when it differs from the (P&L-adjusted) trading balance.
   const el = document.getElementById('walletChainValue') || document.getElementById('walletUsdValue');
   if (el) {
-    el.textContent = '🔗 $' + Number(usdBalance || 0).toFixed(2);
+    // US$ cash only, labelled as such: this is NOT equity (no reserved
+    // paper stakes / unrealised), unlike the A$ equity figure above it.
+    el.textContent = '🔗 Wallet cash (on-chain): US$' + Number(usdBalance || 0).toFixed(2);
+    el.title = 'Live on-chain wallet cash in USD — excludes open paper stakes and unrealised P&L; equity above includes them';
     el.style.display = 'block';
   }
 
@@ -6088,6 +6106,9 @@ function _startHeaderTicker(){
 function _tickHeader(){
   // Optimization: Refresh global balance (realised + unrealised) every 500ms when app is active
   updateLiveBalance();
+  // Keep per-bot cap badges current: appear at the 20-open cap, clear
+  // as soon as exits bring a bot back below it.
+  if(typeof bots!=='undefined') bots.forEach(b=>updateBotCapBadge(b));
 
   // open trade count
   const count=openPositions.length;
@@ -6120,6 +6141,10 @@ function renderBot(bot){
       <div style="display:flex;align-items:center;gap:5px"><span class="m-id">BOT #${bot.id}</span><span class="m-pnl" id="mpnl-${bot.id}">$0.00</span></div>
       <div style="display:flex;align-items:center;gap:4px"><div class="m-ticker" id="mtick-${bot.id}">READY</div><button class="m-close" onclick="removeBot(${bot.id})" aria-label="Remove bot ${bot.id}">✕</button></div>
     </div>
+    <!-- Per-bot open-position cap state. Dedicated element: the rotating
+         ticker (startTicker) overwrites #mtick every ~3s, which clobbered
+         the old ticker-only "Book full" message (13 Dec 2026 re-test). -->
+    <div class="m-cap-badge" id="mcap-${bot.id}" role="status"></div>
     <div style="position:relative">
       <div class="m-reels" id="mreels-${bot.id}">
         <div class="m-reel"><div class="m-reel-track" id="mt0-${bot.id}"></div></div>
@@ -6275,10 +6300,39 @@ function buildReels(id){
   fill(`mt0-${id}`,TOKENS); fill(`mt1-${id}`,METHODS_V1); fill(`mt2-${id}`,VERDICT_SYMBOLS);
   updateMachineElo();
 }
+// Per-bot open-position cap (display + spin guard share one definition).
+const MAX_OPEN_PER_BOT = 20;
+function botOpenCount(id){
+  return openPositions.filter(p=>p.botId===id && p.status==='open').length;
+}
+// Show/clear the cap badge on the bot card. Returns true when at cap.
+// Called on the header tick, the bot ticker tick and the spin guard, so
+// the state appears when the cap is hit and clears itself once exits
+// drop the bot back below cap — no stale "book full" left on screen.
+function updateBotCapBadge(bot){
+  const n=botOpenCount(bot.id);
+  const full=n>=MAX_OPEN_PER_BOT;
+  const badge=document.getElementById('mcap-'+bot.id);
+  if(badge){
+    badge.textContent=full?`⏸ BOOK FULL — ${n}/${MAX_OPEN_PER_BOT} open · waiting on exits`:'';
+    badge.classList.toggle('show',full);
+  }
+  return full;
+}
 function startTicker(bot){
   function tick(){
     const el=document.getElementById('mtick-'+bot.id);
     if(!el) return;
+
+    // Cap state wins over the rotating trade/generic ticker: openings
+    // stopping at the cap must say why on screen, not silently revert
+    // to the last-trade line 3 seconds later.
+    if(updateBotCapBadge(bot)){
+      el.textContent=`⏸ Book full (${botOpenCount(bot.id)} open) — waiting on exits`;
+      el.title='Per-bot open-position cap reached — no new positions until exits close';
+      bot.tickerTimer=setTimeout(tick,2400+Math.random()*1000);
+      return;
+    }
 
     // Show actual trade info instead of generic tickers.
     // Venue badge: ⛓️ + short tx hash on a live fill, 📝 when paper.
@@ -6461,9 +6515,9 @@ async function spinBotInner(id){
   // when the balance can't cover the stake or the bot already holds a
   // full book. Generous cap — Dan likes action — it only stops one bot
   // pinning the whole balance in near-identical positions.
-  const MAX_OPEN_PER_BOT = 20;
-  const myOpen = openPositions.filter(p=>p.botId===id && p.status==='open').length;
+  const myOpen = botOpenCount(id);
   if(myOpen >= MAX_OPEN_PER_BOT){
+    updateBotCapBadge(bot);
     const t=document.getElementById('mtick-'+id);
     if(t) t.textContent=`⏸ Book full (${myOpen} open) — waiting on exits`;
     return;

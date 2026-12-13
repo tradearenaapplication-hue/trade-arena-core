@@ -8809,6 +8809,38 @@ describe("Accounting reconciliation (2026-12-13)", () => {
     expect(html.includes("all-time log (header/per-bot are session)")).toBe(true);
   });
 
+  it("header labels equity visibly and wallet line as US$ cash-only", () => {
+    // Equity math was fixed in 14a20361 but only explained in a tooltip;
+    // the wallet line was an unlabelled plain-$ figure that read as the
+    // balance while A$ equity sat flat (13 Dec 2026 re-test).
+    expect(html.includes("EQUITY (cash + open stakes + unrealised)")).toBe(true);
+    expect(html.includes('id="ghEquityBreakdown"')).toBe(true);
+    expect(html.includes("Cash ${fmtUSD(balance,2)} · Reserved in open trades ${fmtUSD(reserved,2)} · Unrealised ${fmtUSD(unrealised,2)}")).toBe(true);
+    expect(html.includes("'🔗 Wallet cash (on-chain): US$'")).toBe(true);
+    expect(html.includes("'🔗 $' + Number(usdBalance")).toBe(false);
+  });
+
+  it("REAL P&L heading itself says it excludes paper", () => {
+    expect(html.includes("📊 REAL P&amp;L (excludes paper)")).toBe(true);
+    expect(html.includes("paper/demo trades are not counted in REAL P&amp;L")).toBe(true);
+  });
+
+  it("per-bot 20-open cap is visible on the card and clears below cap", () => {
+    // The old ticker-only "Book full" was overwritten by startTicker's
+    // rotating last-trade line every ~3s, so openings stopped silently.
+    expect(html.includes("const MAX_OPEN_PER_BOT = 20;")).toBe(true);
+    expect(html.includes('id="mcap-${bot.id}"')).toBe(true);
+    expect(html.includes("⏸ BOOK FULL — ${n}/${MAX_OPEN_PER_BOT} open · waiting on exits")).toBe(true);
+    // Ticker tick checks the cap before the rotating lines, and the
+    // badge clears (empty text, no .show) once below cap.
+    const ticker = html.slice(html.indexOf("function startTicker"), html.indexOf("function startTicker") + 1200);
+    expect(ticker.includes("if(updateBotCapBadge(bot))")).toBe(true);
+    expect(html.includes("badge.textContent=full?")).toBe(true);
+    expect(html.includes("badge.classList.toggle('show',full)")).toBe(true);
+    // Header tick keeps badges current as positions open/close.
+    expect(html.includes("bots.forEach(b=>updateBotCapBadge(b))")).toBe(true);
+  });
+
   it("a close persists even if the bot/result card is gone", () => {
     const start = html.indexOf("async function checkExit");
     const fn = html.slice(start, start + 6000);

@@ -45,14 +45,22 @@ function translateAnthropicToGroq(input) {
     }
     let maxTokens = Number(input.max_tokens);
     if (!Number.isFinite(maxTokens) || maxTokens <= 0) maxTokens = 300;
-    maxTokens = Math.min(Math.floor(maxTokens), MAX_TOKENS);
+    // gpt-oss-120b is a reasoning model: reasoning tokens count against
+    // max_tokens, and the agents' 150-token ask was consumed entirely by
+    // reasoning, returning empty content (verified live 13 Dec 2026 —
+    // HTTP 200, content ""). Floor the budget so the JSON answer fits,
+    // and pin reasoning_effort low: these are 50-char vote JSONs, not
+    // proofs, and reasoning tokens burn the shared daily quota
+    // (200k TPD free tier) that the whole floor depends on.
+    maxTokens = Math.max(512, Math.min(Math.floor(maxTokens), MAX_TOKENS));
 
     return {
         ok: true,
         body: {
             model: GROQ_MODEL,
             messages: messages.map((m) => ({ role: m.role, content: m.content })),
-            max_tokens: maxTokens
+            max_tokens: maxTokens,
+            reasoning_effort: 'low'
         }
     };
 }

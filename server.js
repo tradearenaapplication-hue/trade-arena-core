@@ -1450,6 +1450,10 @@ app.get('/api/accounting/:address', async (req, res) => {
             openPositions: open,
             taxLotSplit: taxLots,
             tradeCount: history.length,
+            // Paper trades are excluded from the real ledger above; report
+            // them separately so a paper-only session's $0.00 real P&L
+            // reconciles with the floor instead of looking broken.
+            ...accounting.paperSummary(history),
             warnings: summary.warnings
         });
     } catch (err) {

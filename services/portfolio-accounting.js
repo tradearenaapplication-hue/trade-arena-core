@@ -611,9 +611,40 @@ function buildLedger(trades, opts = {}) {
   return ledger;
 }
 
+/**
+ * Paper vs on-chain split of a stored trade log.
+ *
+ * The REAL P&L ledger deliberately excludes paper trades
+ * (details.onchain === false), so a paper-only session correctly reports
+ * $0.00 real P&L — but the panel must say so, and show the paper result
+ * separately, or $0.00 next to a floor full of closed paper trades reads
+ * as broken accounting. Legacy rows with no onchain flag count as
+ * on-chain, matching buildLedger's filter.
+ */
+function paperSummary(trades) {
+  let paperTradeCount = 0, onchainTradeCount = 0;
+  let paperClosedCount = 0, paperRealizedUsd = 0;
+  for (const t of (Array.isArray(trades) ? trades : [])) {
+    if (!t) continue;
+    const d = t.details || {};
+    if (d.onchain === false) {
+      paperTradeCount++;
+      const status = t.status || d.status;
+      if (status === 'CLOSED' && typeof t.pnl === 'number' && Number.isFinite(t.pnl)) {
+        paperClosedCount++;
+        paperRealizedUsd += t.pnl;
+      }
+    } else {
+      onchainTradeCount++;
+    }
+  }
+  return { paperTradeCount, onchainTradeCount, paperClosedCount, paperRealizedUsd };
+}
+
 module.exports = {
   PortfolioLedger,
   buildLedger,
+  paperSummary,
   COST_BASIS_METHODS,
   DEFAULT_COST_BASIS,
   usdToFixed,

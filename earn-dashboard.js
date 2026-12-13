@@ -305,7 +305,7 @@
         const when = isOpen && d.openedAt ? new Date(d.openedAt) : new Date(t.timestamp);
         const pnl = Number(t.pnl) || 0;
         const pnlCls = pnl > 0 ? 'up' : pnl < 0 ? 'down' : '';
-        const pnlTxt = isOpen ? '—' : (t.pnl ? (pnl > 0 ? '+' : '') + money(pnl) : '—');
+        const pnlTxt = isOpen ? '—' : (t.pnl ? (pnl > 0 ? '+' : '') + aud(pnl) : '—');
 
         const link = d.explorerUrl
             ? '<a class="tl-evidence" href="' + esc(d.explorerUrl) + '" target="_blank" rel="noopener">basescan ↗</a>'
@@ -343,12 +343,15 @@
             if (!data.success) throw new Error(data.error || 'Could not load accounting');
             state.accounting = data;
 
+            // aud(), not money(): the rest of the UI renders USD amounts
+            // converted to AUD, so plain-$ here made the same P&L read
+            // ~1.5x smaller than the header/per-bot figures.
             const metrics = [
-                ['Realised P&amp;L', money(data.realized), 'Closed positions, net of gas'],
-                ['Unrealised P&amp;L', money(data.unrealized), 'Open positions at current prices'],
-                ['Total P&amp;L', money(data.totalPnlUsd), 'Whether the arena is up overall'],
-                ['Gas paid', money(data.gasUsd), 'Real execution cost'],
-                ['Open position value', money(data.openPositionValueUsd), 'At current prices']
+                ['Realised P&amp;L (on-chain)', aud(data.realized), 'Closed on-chain positions, net of gas'],
+                ['Unrealised P&amp;L', aud(data.unrealized), 'Open positions at current prices'],
+                ['Total P&amp;L', aud(data.totalPnlUsd), 'Whether the arena is up overall'],
+                ['Gas paid', aud(data.gasUsd), 'Real execution cost'],
+                ['Open position value', aud(data.openPositionValueUsd), 'At current prices']
             ];
             const grid = metrics.map(function (r) {
                 const v = parseFloat(String(r[1]).replace(/[^0-9.\-]/g, ''));
@@ -362,7 +365,7 @@
                 const cls = p.unrealizedUsd > 0 ? 'up' : p.unrealizedUsd < 0 ? 'down' : '';
                 return '<tr><td>' + esc(p.token) + '</td><td>' + esc(p.botId) + '</td>' +
                     '<td>' + esc(p.unitsFormatted) + '</td>' +
-                    '<td class="' + cls + '">' + money(p.unrealizedUsd) + '</td></tr>';
+                    '<td class="' + cls + '">' + aud(p.unrealizedUsd) + '</td></tr>';
             }).join('');
 
             const cgt = data.taxLotSplit || {};
@@ -371,11 +374,19 @@
                   esc(data.warnings[0]) + '</p>'
                 : '';
 
+            const paperNote = (data.paperTradeCount || 0) > 0
+                ? '<p class="earn-note warn">Paper trades are excluded from REAL P&amp;L above: ' +
+                  esc(data.paperClosedCount || 0) + ' closed paper trade(s), realised ' +
+                  aud(data.paperRealizedUsd || 0) + ' (all-time log). ' +
+                  esc(data.onchainTradeCount || 0) + ' on-chain trade(s) logged.</p>'
+                : '';
             root.innerHTML =
+                paperNote +
                 '<div class="acct-grid">' + grid + '</div>' +
                 '<div class="acct-sub">Cost basis <b>' + esc(data.costBasisMethod) + '</b> · ' +
-                    esc(data.tradeCount) + ' logged trade(s) · CGT short ' + money(cgt.shortTermGainUsd) +
-                    ' / long ' + money(cgt.longTermGainUsd) + '</div>' +
+                    esc(data.tradeCount) + ' logged trade(s) (' + esc(data.onchainTradeCount || 0) +
+                    ' on-chain, ' + esc(data.paperTradeCount || 0) + ' paper) · CGT short ' + aud(cgt.shortTermGainUsd) +
+                    ' / long ' + aud(cgt.longTermGainUsd) + '</div>' +
                 (openRows
                     ? '<table class="acct-table"><thead><tr><th>Asset</th><th>Bot</th><th>Held</th><th>Unrealised</th></tr></thead><tbody>' +
                       openRows + '</tbody></table>'

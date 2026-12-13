@@ -2126,21 +2126,23 @@ describe("variable hold times + FLASHLOAN ARB instant method", () => {
     const cEnd = html.indexOf("// SHADOW BASELINES", cStart);
     expect(tStart > 0 && tEnd > tStart).toBe(true);
     expect(cStart > 0 && cEnd > cStart).toBe(true);
-    const sandbox = { console, liveFundingRates: {} };
+    const sandbox = { console, liveFundingRates: {}, marketCache: [] };
     vm.createContext(sandbox);
     vm.runInContext(
       html.slice(tStart, tEnd) + "\n" + html.slice(cStart, cEnd) +
       "\n;({ EXIT_TIMES, GAS_COSTS_BASE, SPREAD_BPS, HOLD_MINUTES, holdMsFor," +
       " FLASHLOAN_NOTIONAL_MULT, FLASHLOAN_FEE_BPS, FLASHLOAN_CHANCE," +
-      " maybeFlashloanArb, simulateFlashloanSpreadBps, computeCosts });",
+      " maybeFlashloanArb, simulateFlashloanSpreadBps, computeCosts, volatilityFilter });",
       sandbox
     );
-    return vm.runInContext(
+    const out = vm.runInContext(
       "({ EXIT_TIMES, GAS_COSTS_BASE, SPREAD_BPS, HOLD_MINUTES, holdMsFor," +
       " FLASHLOAN_NOTIONAL_MULT, FLASHLOAN_FEE_BPS, FLASHLOAN_CHANCE," +
-      " maybeFlashloanArb, simulateFlashloanSpreadBps, computeCosts })",
+      " maybeFlashloanArb, simulateFlashloanSpreadBps, computeCosts, volatilityFilter })",
       sandbox
     );
+    out._sandbox = sandbox;
+    return out;
   }
 
   it("holds aggressive bots shorter than conservative for the same method", () => {
@@ -2150,21 +2152,46 @@ describe("variable hold times + FLASHLOAN ARB instant method", () => {
       expect(A.holdMsFor(method, "AGGRESSIVE")).toBeLessThan(A.holdMsFor(method, "BALANCED"));
       expect(A.holdMsFor(method, "BALANCED")).toBeLessThan(A.holdMsFor(method, "CONSERVATIVE"));
     }
-    // BALANCED keeps the original bases; whole minutes everywhere.
-    expect(A.holdMsFor("SPOT LONG", "BALANCED")).toBe(6 * 60000);
-    expect(A.holdMsFor("PERP LONG", "BALANCED")).toBe(10 * 60000);
-    expect(A.holdMsFor("YIELD FARM", "BALANCED")).toBe(30 * 60000);
-    expect(A.holdMsFor("SPOT LONG", "AGGRESSIVE")).toBe(2 * 60000);
-    expect(A.holdMsFor("SPOT LONG", "CONSERVATIVE")).toBe(24 * 60000);
+    // BALANCED keeps the EXIT_TIMES bases (rescaled 13 Dec 2026: 30m–8h); whole minutes everywhere.
+    expect(A.holdMsFor("SPOT LONG", "BALANCED")).toBe(60 * 60000);
+    expect(A.holdMsFor("PERP LONG", "BALANCED")).toBe(90 * 60000);
+    expect(A.holdMsFor("YIELD FARM", "BALANCED")).toBe(240 * 60000);
+    expect(A.holdMsFor("SPOT LONG", "AGGRESSIVE")).toBe(30 * 60000);
+    expect(A.holdMsFor("SPOT LONG", "CONSERVATIVE")).toBe(120 * 60000);
     for (const p of Object.keys(A.HOLD_MINUTES)) {
       for (const m of ["SPOT LONG", "PERP SHORT", "YIELD FARM"]) {
         expect(A.holdMsFor(m, p) % 60000).toBe(0);
       }
     }
     // Unknown personality falls back to BALANCED; HOLD/flashloan never hold.
-    expect(A.holdMsFor("SPOT LONG", "NOPE")).toBe(6 * 60000);
+    expect(A.holdMsFor("SPOT LONG", "NOPE")).toBe(60 * 60000);
     expect(A.holdMsFor("HOLD", "AGGRESSIVE")).toBe(0);
     expect(A.holdMsFor("FLASHLOAN ARB", "AGGRESSIVE")).toBe(0);
+  });
+
+  it("volatility filter blocks stablecoin bleed, passes real movers, exempts flashloan", () => {
+    const A = loadArena();
+    const bot = { personality: "BALANCED" };
+    // Stablecoin: 0.01% 24h → sigma floored 0.25%, 1h expected move
+    // 0.8*0.25*sqrt(1/24)=0.041% < 2x spot costs (~0.11%) → blocked.
+    A._sandbox.marketCache = [{ symbol: "usds", price_change_percentage_24h: 0.01 }];
+    const stable = A.volatilityFilter({ token: "USDS", method: "SPOT LONG" }, bot, 1, 1e9);
+    expect(stable.pass).toBe(false);
+    expect(stable.expectedMovePct).toBeLessThan(stable.requiredPct);
+    // Real mover: 3% 24h → expected 0.49% over 1h → passes.
+    A._sandbox.marketCache = [{ symbol: "trx", price_change_percentage_24h: 3 }];
+    expect(A.volatilityFilter({ token: "TRX", method: "SPOT LONG" }, bot, 1, 1e9).pass).toBe(true);
+    // Quiet coin, long hold: 0.4% 24h, CONSERVATIVE YIELD 8h →
+    // 0.8*0.4*sqrt(8/24)=0.185% > required → floor not frozen.
+    A._sandbox.marketCache = [{ symbol: "ada", price_change_percentage_24h: 0.4 }];
+    expect(A.volatilityFilter({ token: "ADA", method: "YIELD FARM" }, { personality: "CONSERVATIVE" }, 1, 1e9).pass).toBe(true);
+    // Flashloan + HOLD exempt; unknown token never blocks.
+    A._sandbox.marketCache = [{ symbol: "usds", price_change_percentage_24h: 0.01 }];
+    expect(A.volatilityFilter({ token: "USDS", method: "FLASHLOAN ARB" }, bot, 1, 1e9).pass).toBe(true);
+    expect(A.volatilityFilter({ token: "USDS", method: "HOLD" }, bot, 1, 1e9).pass).toBe(true);
+    expect(A.volatilityFilter({ token: "NOPE", method: "SPOT LONG" }, bot, 1, 1e9).pass).toBe(true);
+    // Wired into the spin path with ticker reasoning.
+    expect(html).toContain("Vol too low to clear costs");
   });
 
   it("lands the personality hold on the position at open", () => {
@@ -4025,13 +4052,14 @@ describe("Groq Proxy — Anthropic <-> Groq Translation (P1)", () => {
     expect(out.body.messages).toBeDefined();
     expect(out.body.messages[0].role).toBe("user");
     expect(out.body.messages[0].content).toBe("vote?");
-    expect(out.body.max_tokens).toBe(150);
+    expect(out.body.max_tokens).toBe(512); // floored: reasoning headroom
+    expect(out.body.reasoning_effort).toBe("low");
     expect(GROQ_CHAT_URL).toBe("https://api.groq.com/openai/v1/chat/completions");
   });
 
   it("clamps max_tokens to the cap and defaults it when missing", () => {
     expect(translateAnthropicToGroq({ messages: [{ role: "user", content: "x" }], max_tokens: 5000 }).body.max_tokens).toBe(MAX_TOKENS);
-    expect(translateAnthropicToGroq({ messages: [{ role: "user", content: "x" }] }).body.max_tokens).toBe(300);
+    expect(translateAnthropicToGroq({ messages: [{ role: "user", content: "x" }] }).body.max_tokens).toBe(512);
   });
 
   it("rejects bad input instead of forwarding it", () => {
@@ -4058,6 +4086,55 @@ describe("Groq Proxy — Anthropic <-> Groq Translation (P1)", () => {
     expect(out.status).toBe(401);
     expect(out.body.error.message).toBe("Invalid API Key");
     expect(translateGroqToAnthropic(null, 200).status).toBe(502);
+  });
+});
+
+describe("Groq quota defences — vote cache, retry-after breaker, differentiated fallback", () => {
+  const fs = require("fs");
+  const vm = require("vm");
+  const html = fs.readFileSync("index.html", "utf8");
+
+  it("parses Groq retry-after from 429 messages", () => {
+    const start = html.indexOf("function parseRetryAfterMs");
+    const end = html.indexOf("// ── Agent vote cache", start);
+    expect(start > 0 && end > start).toBe(true);
+    const sandbox = {};
+    vm.runInNewContext(html.slice(start, end), sandbox);
+    expect(sandbox.parseRetryAfterMs("Please try again in 33.263999999s.")).toBe(33264);
+    expect(sandbox.parseRetryAfterMs("try again in 2m3.5s")).toBe(123500);
+    expect(sandbox.parseRetryAfterMs("Invalid API Key")).toBe(0);
+  });
+
+  it("vote cache key buckets by agent, token and 0.5% move steps", () => {
+    const start = html.indexOf("const VOTE_CACHE = new Map()");
+    const end = html.indexOf("function updateApiBreakerUI", start);
+    expect(start > 0 && end > start).toBe(true);
+    const sandbox = { marketCache: [{ symbol: "trx", price_change_percentage_24h: 2.13 }] };
+    vm.runInNewContext(html.slice(start, end), sandbox);
+    expect(sandbox.voteCacheKey("momentum", "TRX")).toBe("momentum|TRX|2");
+    expect(sandbox.voteCacheKey("volatility", "TRX")).toBe("volatility|TRX|2");
+    expect(sandbox.voteCacheKey("momentum", "DOGE")).toBe("momentum|DOGE|na");
+  });
+
+  it("callAgent consults the vote cache and evicts on failure", () => {
+    expect(html.includes("VOTE_CACHE.get(cacheKey)")).toBe(true);
+    expect(html.includes("VOTE_CACHE.delete(cacheKey)")).toBe(true);
+    expect(html.includes("API_CB.mayProbe()")).toBe(true);
+  });
+
+  it("fallback agents disagree at the margins so ELO can sort them", () => {
+    const start = html.indexOf("function generateFallbackAgentVote");
+    const end = html.indexOf("const EXIT_TIMES", start);
+    const sandbox = { marketCache: [], currentGas: 18, gasHardCeiling: 50 };
+    vm.runInNewContext(html.slice(start, end), sandbox);
+    // +1.0% 24h: momentum + sentiment vote, volatility holds (needs 1.5%)
+    const ctx = "TRX: $0.27 | 24h: 1.0% | Vol: $100M";
+    expect(sandbox.generateFallbackAgentVote("momentum", ctx).vote).toBe("LONG");
+    expect(sandbox.generateFallbackAgentVote("sentiment", ctx).vote).toBe("LONG");
+    expect(sandbox.generateFallbackAgentVote("volatility", ctx).vote).toBe("HOLD");
+    // +2.0%: all three vote
+    const ctx2 = "TRX: $0.27 | 24h: 2.0% | Vol: $100M";
+    expect(sandbox.generateFallbackAgentVote("volatility", ctx2).vote).toBe("LONG");
   });
 });
 
@@ -8682,6 +8759,63 @@ describe("Walkthrough Fixes II — Findings 1–12 (2026-12-01)", () => {
     expect(server.includes("monteCarloService")).toBe(true);
     expect(server.includes("GROQ_API_KEY_NOT_CONFIGURED")).toBe(true);
     expect(html.includes("AI offline — no API key")).toBe(true);
+  });
+});
+
+describe("Accounting reconciliation (2026-12-13)", () => {
+  const fs = require("fs");
+  const html = fs.readFileSync("index.html", "utf8");
+  const earn = fs.readFileSync("earn-dashboard.js", "utf8");
+  const server = fs.readFileSync("server.js", "utf8");
+  const accounting = require("./services/portfolio-accounting");
+
+  it("paperSummary splits paper from on-chain and sums only closed paper P&L", () => {
+    const s = accounting.paperSummary([
+      { status: "CLOSED", pnl: 1.5, details: { onchain: false } },
+      { status: "CLOSED", pnl: -0.5, details: { onchain: false } },
+      { status: "OPEN", pnl: 99, details: { onchain: false } },
+      { status: "CLOSED", pnl: 7, details: { onchain: true } },
+      { status: "CLOSED", pnl: 7, details: {} },
+      null,
+    ]);
+    expect(s.paperTradeCount).toBe(3);
+    expect(s.onchainTradeCount).toBe(2);
+    expect(s.paperClosedCount).toBe(2);
+    expect(s.paperRealizedUsd).toBe(1);
+  });
+
+  it("accounting endpoint reports the paper split alongside real P&L", () => {
+    expect(server.includes("...accounting.paperSummary(history)")).toBe(true);
+    expect(earn.includes("Paper trades are excluded from REAL P")).toBe(true);
+    expect(earn.includes("data.paperRealizedUsd")).toBe(true);
+  });
+
+  it("REAL P&L panel and trade log use the AUD formatter like the rest of the UI", () => {
+    expect(earn.includes("aud(data.realized)")).toBe(true);
+    expect(earn.includes("money(data.realized)")).toBe(false);
+    expect(earn.includes("aud(pnl)")).toBe(true);
+    // Matrix pad and exit-result amounts were plain USD while bot cards
+    // showed AUD, so per-bot sums disagreed by the FX rate.
+    expect(html.includes("${fmtUSD(pnl,2)}")).toBe(true);
+    expect(html.includes("$${pnl.toFixed(2)}")).toBe(false);
+    expect(html.includes("amtEl.textContent='+'+fmtUSD(pos.netPnl,2)")).toBe(true);
+  });
+
+  it("header shows equity (cash + reserved + unrealised) and labels scopes", () => {
+    expect(html.includes("const displayBalance=balance+reserved+unrealised;")).toBe(true);
+    expect(html.includes("Realised P&L (session): ${fmtUSD(totalPnl, 2)}")).toBe(true);
+    expect(html.includes("balEl.title=`Realised: ${fmtUSD(balance, 2)}")).toBe(false);
+    expect(html.includes("Realised (session): ${fmtUSD(bot.pnl,2)}")).toBe(true);
+    expect(html.includes("all-time log (header/per-bot are session)")).toBe(true);
+  });
+
+  it("a close persists even if the bot/result card is gone", () => {
+    const start = html.indexOf("async function checkExit");
+    const fn = html.slice(start, start + 6000);
+    expect(fn.includes("if(bot) bot.pnl += pos.netPnl;")).toBe(true);
+    expect(fn.includes("saveTradeLogToDb(pos, 'close')")).toBe(true);
+    const show = html.slice(html.indexOf("function showExitResult"), html.indexOf("function showExitResult") + 6000);
+    expect(show.includes("saveTradeLogToDb(pos, 'close')")).toBe(false);
   });
 });
 

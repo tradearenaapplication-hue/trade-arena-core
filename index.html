@@ -2082,27 +2082,72 @@ const GOOGLE_CLIENT_ID = 'YOUR_GOOGLE_CLIENT_ID.apps.googleusercontent.com';
 function getSessionId(){ try { return localStorage.getItem('ta_session_id') || ''; } catch(e){ return ''; } }
 
 // ── API Circuit Breaker ──
-// After 3 consecutive failures → switches to fallback mode for 60s
-// Prevents parallel agent calls from spamming failed requests
+// After 3 consecutive failures → switches to fallback mode. The real
+// constraint is Groq's free-tier quota (200k tokens/day on
+// gpt-oss-120b, verified exhausted 13 Dec 2026): a hot 5-bot floor
+// demands ~230 LLM calls/min and burns the day in about a minute.
+// Defences: vote cache below (shared across bots), reasoning_effort
+// low in the proxy, and this breaker honouring Groq's own
+// "try again in Xs" instead of a blind 60s, with a half-open probe so
+// reopening doesn't stampede 25 calls into a fresh 429.
 const API_CB = {
   failures: 0,
   openUntil: 0,
+  probeUntil: 0,
   THRESHOLD: 3,
   COOLDOWN_MS: 60000,
   isOpen(){ return Date.now() < this.openUntil; },
-  recordSuccess(){ this.failures = 0; },
-  recordFailure(){
+  // Half-open: in the first 15s after cooldown, only the first caller
+  // probes the API; everyone else stays on fallback until the probe
+  // records success (clear) or failure (reopen).
+  mayProbe(){
+    const now = Date.now();
+    if(now < this.openUntil) return false;
+    if(this.openUntil && now < this.openUntil + 15000){
+      if(now < this.probeUntil) return false;
+      this.probeUntil = now + 15000;
+    }
+    return true;
+  },
+  recordSuccess(){ this.failures = 0; this.openUntil = 0; this.probeUntil = 0; },
+  recordFailure(retryAfterMs){
     this.failures++;
-    if(this.failures >= this.THRESHOLD){
-      this.openUntil = Date.now() + this.COOLDOWN_MS;
+    if(retryAfterMs || this.failures >= this.THRESHOLD){
+      const cooldown = retryAfterMs
+        ? Math.max(5000, Math.min(retryAfterMs, 15*60000))
+        : this.COOLDOWN_MS;
+      this.openUntil = Date.now() + cooldown;
+      this.probeUntil = 0;
       this.failures = 0;
-      console.warn(`[TradeArena] API circuit breaker OPEN — switching to fallback for ${this.COOLDOWN_MS/1000}s`);
+      console.warn(`[TradeArena] API circuit breaker OPEN — fallback for ${Math.round(cooldown/1000)}s`);
       updateApiBreakerUI(true);
-      // Auto-close after cooldown
-      setTimeout(()=>{ updateApiBreakerUI(false); }, this.COOLDOWN_MS);
+      setTimeout(()=>{ if(!API_CB.isOpen()) updateApiBreakerUI(false); }, cooldown);
     }
   }
 };
+// Parse Groq's "Please try again in 33.26s" (or "in 2m3s") from a 429.
+function parseRetryAfterMs(message){
+  const m = String(message||'').match(/try again in (?:(\d+)m)?([\d.]+)s/i);
+  if(!m) return 0;
+  return Math.round(((parseInt(m[1]||'0',10)*60) + parseFloat(m[2])) * 1000);
+}
+
+// ── Agent vote cache ──
+// Five bots spinning on the same token in the same market conditions
+// were each buying the same four agent votes. Cache per
+// agent+token+24h-move bucket (0.5% steps) for 120s, promise-shared so
+// parallel bots dedupe in flight too. This is the difference between
+// ~230 LLM calls/min and a handful — the daily Groq quota survives.
+const VOTE_CACHE = new Map();
+const VOTE_CACHE_TTL_MS = 120000;
+function voteCacheKey(agentType, token){
+  let bucket = 'na';
+  try{
+    const coin = (marketCache||[]).find(c=>c.symbol.toLowerCase()===String(token).toLowerCase());
+    if(coin) bucket = Math.round((coin.price_change_percentage_24h||0)*2)/2;
+  }catch(e){}
+  return agentType+'|'+String(token).toUpperCase()+'|'+bucket;
+}
 
 function updateApiBreakerUI(isOpen){
   const el=document.getElementById('apiBreakerBadge');
@@ -2156,6 +2201,11 @@ function generateFallbackAgentVote(agentType, contextStr) {
     return noData[agentType] || hold('No signal');
   }
 
+  // Agent-differentiated thresholds (13 Dec 2026): identical fallback
+  // votes give ELO nothing to sort. Momentum trades moderate moves,
+  // Volatility demands a genuinely tradeable swing, Sentiment follows
+  // the crowd early — so even in fallback the agents disagree at the
+  // margins and the tournament can rank them.
   const votes = {
     momentum: {
       vote: isModerate ? baseVote : 'HOLD',
@@ -2164,11 +2214,11 @@ function generateFallbackAgentVote(agentType, contextStr) {
       momentum_score: Math.max(-1, Math.min(1, change24h/8))
     },
     volatility: {
-      vote: isModerate ? baseVote : 'HOLD',
-      conviction: isStrong ? 0.7 : isModerate ? 0.6 : 0.55,
-      reasoning: isVeryStrong?'High momentum regime':isStrong?'Trending':isModerate?'Tradeable swing':'Choppy',
-      regime: isVeryStrong?'TREND':isStrong?'TREND':isModerate?'CHOP':'CHOP',
-      volatility_ok: true
+      vote: Math.abs(change24h) > 1.5 ? baseVote : 'HOLD',
+      conviction: isVeryStrong ? 0.75 : isStrong ? 0.68 : 0.55,
+      reasoning: Math.abs(change24h) > 1.5 ? 'Tradeable swing' : 'Swing too small to clear costs',
+      regime: isVeryStrong?'TREND':isStrong?'TREND':'CHOP',
+      volatility_ok: Math.abs(change24h) > 1.5
     },
     sentiment: {
       vote: change24h > 0.4 ? 'LONG' : change24h < -0.4 ? 'SHORT' : 'HOLD',
@@ -2187,8 +2237,8 @@ function generateFallbackAgentVote(agentType, contextStr) {
 }
 
 const EXIT_TIMES = {
-  'SPOT LONG':6*60000,'SPOT SHORT':6*60000,  // +20% hold for trend capture
-  'YIELD FARM':30*60000,'PERP LONG':10*60000,'PERP SHORT':10*60000,'HOLD':0,
+  'SPOT LONG':60*60000,'SPOT SHORT':60*60000,  // BALANCED base (see HOLD_MINUTES)
+  'YIELD FARM':240*60000,'PERP LONG':90*60000,'PERP SHORT':90*60000,'HOLD':0,
   'FLASHLOAN ARB':0 // atomic: opens and closes in the same tick, no hold
 };
 // Base gas costs per strategy (USD). FLASHLOAN ARB is gas-heavy: a
@@ -2204,18 +2254,20 @@ const GAS_COSTS_BASE = {
 const SPREAD_BPS = { 'SPOT LONG':3,'SPOT SHORT':4,'YIELD FARM':2,'PERP LONG':5,'PERP SHORT':5,'HOLD':0,'FLASHLOAN ARB':2 };
 
 // ── Variable hold times per bot personality (2026-12-13, Dan) ──
-// Hold time is a strategy dimension the ELO tournament can sort: the same
-// SPOT LONG is a 2-minute scalp for an AGGRESSIVE bot and a 24-minute
-// position for a CONSERVATIVE one. BALANCED keeps the original EXIT_TIMES
-// bases (SPOT 6 / PERP 10 / YIELD 30); the other personalities scale from
-// there. Whole minutes only, so the countdown overlay and the
-// "TIME +Xm" close reason stay exact. FLASHLOAN ARB and HOLD are always 0.
+// Hold time is a strategy dimension the ELO tournament can sort.
+// Rescaled 13 Dec 2026 (Dan: longer holds): the old 2–24m holds were
+// coin flips against round-trip costs while agents vote on the 24h
+// trend — 0W/20L on the live floor. Holds now run 30m–8h so moves can
+// plausibly clear costs. BALANCED keeps the EXIT_TIMES bases
+// (SPOT 60 / PERP 90 / YIELD 240). Whole minutes only, so the
+// countdown overlay and the "TIME +Xm" close reason stay exact.
+// FLASHLOAN ARB and HOLD are always 0.
 const HOLD_MINUTES = {
-  AGGRESSIVE:   { SPOT: 2,  PERP: 3,  'YIELD FARM': 10 },
-  MOMENTUM:     { SPOT: 3,  PERP: 5,  'YIELD FARM': 15 },
-  BALANCED:     { SPOT: 6,  PERP: 10, 'YIELD FARM': 30 },
-  CONTRARIAN:   { SPOT: 10, PERP: 15, 'YIELD FARM': 45 },
-  CONSERVATIVE: { SPOT: 24, PERP: 40, 'YIELD FARM': 120 }
+  AGGRESSIVE:   { SPOT: 30,  PERP: 45,  'YIELD FARM': 120 },
+  MOMENTUM:     { SPOT: 45,  PERP: 60,  'YIELD FARM': 180 },
+  BALANCED:     { SPOT: 60,  PERP: 90,  'YIELD FARM': 240 },
+  CONTRARIAN:   { SPOT: 90,  PERP: 120, 'YIELD FARM': 360 },
+  CONSERVATIVE: { SPOT: 120, PERP: 180, 'YIELD FARM': 480 }
 };
 function holdMsFor(method, personality) {
   if (!method || method === 'HOLD' || method === 'FLASHLOAN ARB') return 0;
@@ -2223,7 +2275,35 @@ function holdMsFor(method, personality) {
   const family = method.includes('PERP') ? 'PERP'
     : method === 'YIELD FARM' ? 'YIELD FARM' : 'SPOT';
   const mins = table[family];
-  return (typeof mins === 'number' ? mins : (EXIT_TIMES[method] || 6 * 60000) / 60000) * 60000;
+  return (typeof mins === 'number' ? mins : (EXIT_TIMES[method] || 60 * 60000) / 60000) * 60000;
+}
+
+// ── Volatility filter (13 Dec 2026, Dan) ──
+// Only open when the expected move over the hold can plausibly clear
+// round-trip costs. Daily vol proxy: |24h change| (floor 0.25% so a
+// quiet-but-real coin isn't blocked on one flat print; stablecoins at
+// ~0.01% still fail, as they should — trading USDS for an hour is pure
+// cost bleed). Expected |move| ≈ 0.8·σ·√(hold/24h) (mean absolute
+// deviation of a random walk). Require it to exceed 2× round-trip
+// cost %. Unknown token (no market row) never blocks. FLASHLOAN ARB
+// exempt — honest negative EV by design, Dan wants it running.
+function volatilityFilter(decision, bot, bet, volumeUsd) {
+  if (!decision || decision.method === 'HOLD' || decision.method === 'FLASHLOAN ARB') {
+    return { pass: true };
+  }
+  const coin = (marketCache || []).find(c => c.symbol.toLowerCase() === String(decision.token).toLowerCase());
+  if (!coin) return { pass: true, reason: 'no market row — filter skipped' };
+  const holdMs = holdMsFor(decision.method, bot?.personality);
+  const sigmaDailyPct = Math.max(Math.abs(coin.price_change_percentage_24h || 0), 0.25);
+  const expectedMovePct = 0.8 * sigmaDailyPct * Math.sqrt((holdMs / 3600000) / 24);
+  const costs = computeCosts(decision.method, bet, volumeUsd, 1.0, decision.token, holdMs);
+  const costPct = bet > 0 ? (costs.total / bet) * 100 : 0;
+  const requiredPct = 2 * costPct;
+  return {
+    pass: expectedMovePct > requiredPct,
+    expectedMovePct, requiredPct, costPct, sigmaDailyPct,
+    reason: `expected move ${expectedMovePct.toFixed(2)}% vs ${requiredPct.toFixed(2)}% needed (2× costs)`
+  };
 }
 
 // ── FLASHLOAN ARB: instant paper method (2026-12-13, Dan) ──
@@ -2925,7 +3005,10 @@ function updateLiveBalance(){
     // reading $33.79 with every trade at −$0.00 P&L is exactly $16.21 of
     // open stakes, not lost money.
     const reserved=openPositions.reduce((sum,p)=>sum+(p.bet||0),0);
-    const displayBalance=balance+unrealised;
+    // Equity, not cash: balance already had open stakes deducted at open,
+    // so add reserved back or the header drops by the stake amount while
+    // trades are open and never reconciles with startBalance + P&L.
+    const displayBalance=balance+reserved+unrealised;
     const displayPnl=totalPnl+unrealised;
 
     // Optimization: Skip DOM updates if values haven't changed
@@ -2938,12 +3021,12 @@ function updateLiveBalance(){
     const pnlEl=document.getElementById('ghPnl');
     if(balEl){
       balEl.textContent=fmtUSD(displayBalance,2);
-      balEl.title=`Realised: ${fmtUSD(balance, 2)} | Reserved in open trades: ${fmtUSD(reserved, 2)} | Unrealised: ${fmtUSD(unrealised, 2)}`;
+      balEl.title=`Cash: ${fmtUSD(balance, 2)} | Reserved in open trades: ${fmtUSD(reserved, 2)} | Unrealised: ${fmtUSD(unrealised, 2)} | Realised P&L (session): ${fmtUSD(totalPnl, 2)}`;
       // Flash gold when unrealised is active
       balEl.style.color=unrealised>0?'var(--green)':unrealised<0?'var(--hot)':'var(--gold)';
     }
     if(pnlEl){
-      pnlEl.textContent=(displayPnl>=0?'+':'')+fmtSmallUsd(displayPnl)+(unrealised!==0?' (live)':' today')+(reserved>0?` · ${fmtUSD(reserved,2)} in open trades`:'');
+      pnlEl.textContent=(displayPnl>=0?'+':'')+fmtSmallUsd(displayPnl)+(unrealised!==0?' (live)':' session')+(reserved>0?` · ${fmtUSD(reserved,2)} in open trades`:'');
       pnlEl.className='gh-pnl '+(displayPnl>=0?'pnl-pos':'pnl-neg');
     }
 
@@ -2962,6 +3045,9 @@ async function checkExit(pos, bot) {
   // Without this the same trade closed twice — balance credited twice, ELO
   // fed twice, and the ledger upsert hid it. Set BEFORE the first await.
   pos._closing=true;
+  // Bot may be gone (removed mid-trade): resolve or null it, or the close
+  // aborted after balance/totalPnl updated, before the log saw it.
+  bot = bot || (typeof bots!=='undefined' ? bots.find(b=>b.id===pos.botId) : null) || null;
   // FLASHLOAN ARB already settled atomically at open: its exit price is
   // the simulated spread capture, not a live quote.
   const exitPrice = (pos.method === 'FLASHLOAN ARB' && pos.flashloan)
@@ -3006,7 +3092,7 @@ async function checkExit(pos, bot) {
   // Return the bet amount plus the net profit/loss
   balance += pos.bet + pos.netPnl;
   totalPnl += pos.netPnl;
-  bot.pnl += pos.netPnl;
+  if(bot) bot.pnl += pos.netPnl;
   equityHistory.push(parseFloat(balance.toFixed(2)));
   openPositions=openPositions.filter(p=>p.id!==pos.id);
   // Reset balance colour and recompute after position closes
@@ -3015,13 +3101,17 @@ async function checkExit(pos, bot) {
   updateLiveBalance();
   closedTrades.push(pos);
 
-  pos.isWin?recordWin(bot):recordLoss(bot);
+  if(bot) pos.isWin?recordWin(bot):recordLoss(bot);
 
   document.getElementById('opOverlay-'+pos.botId)?.classList.remove('show');
   const card=document.getElementById('bot-'+pos.botId);
   if(card&&!openPositions.find(p=>p.botId===pos.botId)) card.classList.remove('has-open');
 
-  updateGlobalBalance(); updateBotPnl(bot); updateQuantReport(); updateOpenCount(); updateMatrix();
+  updateGlobalBalance(); if(bot) updateBotPnl(bot); updateQuantReport(); updateOpenCount(); updateMatrix();
+  // Persist the close here, not in showExitResult: that returns early
+  // when the bot's result card is gone (bot removed mid-trade), which
+  // left the server row OPEN forever and out of every realised sum.
+  try { saveTradeLogToDb(pos, 'close'); } catch (e) { console.warn('Close trade log failed:', e); }
   showExitResult(pos,bot); addToLog(pos);
 
   // ── ACOUSTIC CORE on trade close ──
@@ -3083,11 +3173,11 @@ function showExitResult(pos, bot) {
   if(pos.isWin){
     titleEl.textContent=pos.netPnl>pos.bet*0.5?'🎰 BIG WIN!':'🔥 WIN!';
     titleEl.style.cssText='background:linear-gradient(180deg,#fff,#ffd700);-webkit-background-clip:text;-webkit-text-fill-color:transparent';
-    amtEl.textContent='+$'+pos.netPnl.toFixed(2); amtEl.style.color='var(--green)';
+    amtEl.textContent='+'+fmtUSD(pos.netPnl,2); amtEl.style.color='var(--green)';
   } else {
     titleEl.textContent='💸 LOSS';
     titleEl.style.cssText='background:linear-gradient(180deg,#fff,var(--hot));-webkit-background-clip:text;-webkit-text-fill-color:transparent';
-    amtEl.textContent='-$'+netAbs.toFixed(2); amtEl.style.color='var(--hot)';
+    amtEl.textContent='-'+fmtUSD(netAbs,2); amtEl.style.color='var(--hot)';
   }
   detEl.innerHTML=
     `${escapeHTML(pos.method)} · ${escapeHTML(pos.token)} (${escapeHTML(pos.direction)}) <span class="regime-badge regime-${escapeHTML(pos.regime||'chop').toLowerCase()}">${escapeHTML(pos.regime||'?')}</span><br>`+
@@ -3121,9 +3211,9 @@ function showExitResult(pos, bot) {
   // is never hidden early by an older trade's timer.
   if(rEl._hideTimer) clearTimeout(rEl._hideTimer);
   rEl._hideTimer=setTimeout(()=>{ rEl.classList.remove('show'); }, 45000);
-  // Updates the row written when this position opened, rather than adding a
-  // second one for the same trade.
-  saveTradeLogToDb(pos, 'close');
+  // The close is persisted by checkExit (same positionId updates the row
+  // written at open); doing it here too would double-post, and this
+  // function returns early when the result card no longer exists.
 }
 
 // ══════════════════════════════════════════════════════
@@ -3132,7 +3222,7 @@ function showExitResult(pos, bot) {
 function updateQuantReport() {
   const trades=closedTrades.filter(t=>t.method!=='HOLD');
   const n=trades.length;
-  document.getElementById('qTradeCount').textContent=n+' closed trades';
+  document.getElementById('qTradeCount').textContent=n+' closed trades · all-time log (header/per-bot are session)';
 
   // Optimization: Skip expensive metrics/SVG updates if panel is hidden
   const body = document.getElementById('quantBody');
@@ -3163,9 +3253,9 @@ function updateQuantReport() {
   setMCard('mc-wr','mv-wr','ms-wr',(winRate*100).toFixed(1)+'%',wins.length+'W / '+losses.length+'L',winRate>=0.5?'good':'bad');
   setMCard('mc-pf','mv-pf',null,pf>=99?'∞':pf.toFixed(2),null,pf>=1?'good':'bad');
   setMCard('mc-exp','mv-exp','ms-exp',(avgPnl>=0?'+':'')+fmtUSD(avgPnl,2),'per trade after costs',avgPnl>=0?'good':'bad');
-  setMCard('mc-dd','mv-dd',null,'-$'+maxDD.toFixed(2),null,maxDD<startBalance*0.1?'good':'bad');
-  setVal('mv-avgW',wins.length>0?'+$'+avgW.toFixed(2):'—');
-  setVal('mv-avgL',losses.length>0?'-$'+avgL.toFixed(2):'—');
+  setMCard('mc-dd','mv-dd',null,'-'+fmtUSD(maxDD,2),null,maxDD<startBalance*0.1?'good':'bad');
+  setVal('mv-avgW',wins.length>0?'+'+fmtUSD(avgW,2):'—');
+  setVal('mv-avgL',losses.length>0?'-'+fmtUSD(avgL,2):'—');
   setVal('mv-open',openPositions.length);
 
   drawEquityCurve();
@@ -5526,6 +5616,9 @@ async function loadTradeLogsFromDb() {
     closedTrades.push(...rebuilt);
     window.closedTrades = closedTrades;
     verifyLearningFromHistory();
+    // Restored history feeds the quant report; refresh it now or it keeps
+    // showing the empty in-memory state until the next close/toggle.
+    try { updateQuantReport(); } catch (e) {}
     return true;
   } catch (e) { console.warn('Trade history restore warning:', e); return false; }
 }
@@ -5831,7 +5924,7 @@ function updateBotPnl(bot){
   // trades. The title now names the open stake, so $0.00 reads as "nothing
   // closed yet" instead of "nothing happening".
   const openStake=openPositions.filter(p=>p.botId===bot.id&&p.status==='open').reduce((s,p)=>s+(p.bet||0),0);
-  el.title=`Realised: ${fmtUSD(bot.pnl,2)} · Open stake: ${fmtUSD(openStake,2)}`;
+  el.title=`Realised (session): ${fmtUSD(bot.pnl,2)} · Open stake: ${fmtUSD(openStake,2)}`;
 }
 
 // ══════════════════════════════════════════════════════
@@ -5855,7 +5948,7 @@ function updateMatrix(){
     const padState=pnl>0?'pad-hit':pnl<0?'pad-miss':(bot.auto?'pad-active':'');
     return `<div class="pad ${padState}" id="pad-${bot.id}">
       <span class="pad-agent-id">AG-${agentId}</span>
-      <span class="pad-pnl ${pnlClass}">${pnl>=0?'+':''}$${pnl.toFixed(2)}</span>
+      <span class="pad-pnl ${pnlClass}">${pnl>=0?'+':''}${fmtUSD(pnl,2)}</span>
     </div>`;
   }).join('');
   // Phase 9A: same cadence as the card updates — async, throttled per
@@ -6363,6 +6456,23 @@ async function spinBotInner(id){
 
   const block=isGlobalBlocked();
   if(block.blocked){const t=document.getElementById('mtick-'+id);if(t)t.textContent='🚫 '+block.reason;return;}
+  // Longer holds (13 Dec 2026) mean stakes stay reserved for hours.
+  // Don't burn LLM votes on a spin that cannot open: skip the ensemble
+  // when the balance can't cover the stake or the bot already holds a
+  // full book. Generous cap — Dan likes action — it only stops one bot
+  // pinning the whole balance in near-identical positions.
+  const MAX_OPEN_PER_BOT = 20;
+  const myOpen = openPositions.filter(p=>p.botId===id && p.status==='open').length;
+  if(myOpen >= MAX_OPEN_PER_BOT){
+    const t=document.getElementById('mtick-'+id);
+    if(t) t.textContent=`⏸ Book full (${myOpen} open) — waiting on exits`;
+    return;
+  }
+  if(balance < (bot.bet||0)){
+    const t=document.getElementById('mtick-'+id);
+    if(t) t.textContent='⏸ Balance reserved in open trades — waiting on exits';
+    return;
+  }
   bot.spinning=true;
   try{ if(typeof SFX!=='undefined') SFX.spin(); }catch(e){}
   const spinEl=document.getElementById('mspin-'+id), thinkEl=document.getElementById('mthink-'+id), stepEl=document.getElementById('mstep-'+id);
@@ -6428,6 +6538,17 @@ async function spinBotInner(id){
   // nothing is logged as a trade — the ticker above already shows the
   // reason. This also makes the "HOLD never reaches here" comment on
   // executeOnChainTrade true.
+  // Volatility filter: a decision that can't plausibly clear costs
+  // over its hold becomes a HOLD, with the maths on the ticker.
+  if (decision.method !== 'HOLD') {
+    const vf = volatilityFilter(decision, bot, bot.bet, volumeUsd);
+    if (!vf.pass) {
+      decision = { ...decision, method: 'HOLD',
+        reasoning: `Vol too low to clear costs — ${vf.reason}` };
+      if(tick) tick.textContent=`🧠 HOLD — ${decision.reasoning}`;
+    }
+  }
+
   if (decision.method === 'HOLD') {
     updateQuantReport();
     return;
@@ -6752,12 +6873,22 @@ Respond ONLY with JSON:
   const agent=AGENTS[agentType];
   if(!agent) return{vote:'HOLD',conviction:0.1,reasoning:'Unknown agent'};
 
+  // Vote cache first: a recent real vote for this agent+token+market
+  // bucket beats a fallback vote, and shared across all bots it keeps
+  // the floor inside Groq's daily token quota.
+  const cacheKey = voteCacheKey(agentType, token);
+  const cached = VOTE_CACHE.get(cacheKey);
+  if(cached && Date.now() - cached.ts < VOTE_CACHE_TTL_MS){
+    return cached.promise;
+  }
+
   // Inject performance improvement plan if agent is under audit
   const pip = getAgentPip(agentType);
   const fullPrompt = agent.prompt + pip;
 
-  // Circuit breaker: skip API call if in cooldown, use fallback immediately
-  if(API_CB.isOpen()){
+  // Circuit breaker: skip API call if in cooldown (or another bot is
+  // half-open probing), use fallback immediately
+  if(!API_CB.mayProbe()){
     return generateFallbackAgentVote(agentType, extraContext);
   }
 
@@ -6766,9 +6897,12 @@ Respond ONLY with JSON:
     return generateFallbackAgentVote(agentType, extraContext);
   }
 
-  // Timeout wrapper for API call
+  // Timeout wrapper for API call. The in-flight promise goes into the
+  // vote cache immediately so parallel bots dedupe instead of each
+  // buying the same vote; a failure evicts it (fallback never caches).
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+  const votePromise = (async () => {
   try{
     // P1 Groq build (2026-11-29): same Anthropic-shaped body, but to the
     // server's /api/claude proxy (Groq gpt-oss-120b) with the session id —
@@ -6784,11 +6918,13 @@ Respond ONLY with JSON:
     });
     const data=await res.json();
     if(data.error){
-      API_CB.recordFailure();
+      API_CB.recordFailure(parseRetryAfterMs(data.error.message));
       throw new Error(data.error.message||'API error');
     }
     clearTimeout(timeoutId);
-    const parsed=JSON.parse((data.content?.[0]?.text||'{}').replace(/```json|```/g,'').trim());
+    const text=(data.content?.[0]?.text||'').replace(/```json|```/g,'').trim();
+    if(!text) throw new Error('Empty LLM reply');
+    const parsed=JSON.parse(text);
     API_CB.recordSuccess();
     return{
       vote:parsed.vote||'HOLD',
@@ -6801,10 +6937,14 @@ Respond ONLY with JSON:
     };
   }catch(e){
     clearTimeout(timeoutId);
-    API_CB.recordFailure();
+    VOTE_CACHE.delete(cacheKey);
+    if(!/try again in/i.test(e.message||'')) API_CB.recordFailure();
     console.warn(`[Agent ${agentType}] Timeout/fail → fallback`, e.message);
     return generateFallbackAgentVote(agentType, extraContext);
   }
+  })();
+  VOTE_CACHE.set(cacheKey, { ts: Date.now(), promise: votePromise });
+  return votePromise;
 }
 
 // ══════════════════════════════════════════════════════
@@ -7131,7 +7271,7 @@ Respond ONLY with JSON:
       });
       data=await res.json();
     } finally { clearTimeout(synthTimer); }
-    if(data.error){ API_CB.recordFailure(); throw new Error(data.error.message); }
+    if(data.error){ API_CB.recordFailure(parseRetryAfterMs(data.error.message)); throw new Error(data.error.message); }
     const parsed=JSON.parse((data.content?.[0]?.text||'{}').replace(/```json|```/g,'').trim());
     API_CB.recordSuccess();
 
@@ -7171,7 +7311,7 @@ Respond ONLY with JSON:
       polSignal
     };
   }catch(e){
-    API_CB.recordFailure();
+    if(!/try again in/i.test(e.message||'')) API_CB.recordFailure();
     let method=direction==='LONG'?'SPOT LONG':'SPOT SHORT';
     const gatedCatch = gateMethod(method);
     if (gatedCatch.gated) method = 'HOLD';

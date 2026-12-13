@@ -2096,6 +2096,22 @@ describe("login clears the local emergency-stop flag", () => {
   });
 });
 
+describe("positions cannot hang past exit time", () => {
+  const fs = require("fs");
+  const html = fs.readFileSync("index.html", "utf8");
+  it("getLivePrice does not early-return null for unmapped symbols", () => {
+    const start = html.indexOf("async function getLivePrice");
+    expect(start > 0).toBe(true);
+    const head = html.slice(start, start + 400);
+    expect(head.includes("toUpperCase()]; if(!id)")).toBe(false);
+    expect(html.includes("allowStale")).toBe(true);
+  });
+  it("exit sweeper force-closes overdue positions, flat-exit capped", () => {
+    expect(html.includes("function exitSweeper()")).toBe(true);
+    expect(html.includes("_flatExit")).toBe(true);
+  });
+});
+
 describe("variable hold times + FLASHLOAN ARB instant method", () => {
   const fs = require("fs");
   const vm = require("vm");
@@ -8486,6 +8502,9 @@ describe("Walkthrough Fixes — Truthful Reels & Floor Manager (2026-12-01)", ()
     expect(html.includes("pos.eloDelta = eloDelta(eloBefore, readEloRatings())")).toBe(true);
     expect(html.includes("function updateMachineElo()")).toBe(true);
     expect(html.includes('id="melo-${bot.id}"')).toBe(true);
+    // The open ELO Arena panel refreshes on every close, not just panel-open.
+    const ume = html.slice(html.indexOf("function updateMachineElo()"), html.indexOf("function learnFromTrade"));
+    expect(ume.includes("renderEloArena()")).toBe(true);
   });
 
   it("floor manager handles a 503 from /api/claude honestly instead of printing undefined", () => {
@@ -8523,7 +8542,7 @@ describe("Walkthrough Fixes II — Findings 1–12 (2026-12-01)", () => {
   it("F1: the time-exit timer re-arms itself on a missed quote instead of a one-shot retry", () => {
     const start = html.indexOf("pos.exitTimer = setTimeout(async function timeExit()");
     expect(start > 0).toBe(true);
-    const fn = html.slice(start, start + 700);
+    const fn = html.slice(start, start + 1400);
     expect(fn.includes("pos.exitTimer = setTimeout(timeExit, 30000);")).toBe(true);
     expect(fn.includes("setTimeout(() => { if(pos.status==='open') checkExit(pos, bot); }, 30000)")).toBe(false);
   });

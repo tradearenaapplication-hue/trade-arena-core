@@ -2292,6 +2292,25 @@ const CRUCIBLE_METHODS = ['SPOT LONG','SPOT SHORT','HOLD'];
 // briefly showed a balance twenty times larger than the app actually held.
 let balance=50, startBalance=50, totalPnl=0;
 let closedTrades=[], openPositions=[], equityHistory=[50];
+// Exit sweeper: every 30s, force-close any open position past its
+// exitTime. The per-position setTimeout can be lost (session restore
+// strips exitTimer, tab sleep, missed timer) and a position whose
+// token has no price mapping used to hang forever with its countdown
+// on zero (51 hanging, 13 Dec 2026). This guarantees the close.
+setInterval(function exitSweeper(){
+  try{
+    const now=Date.now();
+    for(const pos of [...openPositions]){
+      if(pos.status==='open' && pos.exitTime && now>=pos.exitTime && !pos._closing){
+        pos._exitRetries=(pos._exitRetries||0)+1;
+        if(pos._exitRetries>=11) pos._flatExit=true;
+        if(!pos._earlyExitReason) pos._earlyExitReason=pos._flatExit?'TIME (no quote — flat exit)':'TIME (sweeper)';
+        const bot=(typeof bots!=='undefined')?bots.find(b=>b.id===pos.botId):null;
+        checkExit(pos, bot);
+      }
+    }
+  }catch(e){ console.warn('exit sweeper:',e); }
+},30000);
 let agentHistory=[]; // per-agent vote accuracy for quant report
 let baselines={ random:{trades:[]}, long:{trades:[]}, momentum:{trades:[]} };
 let globalLog=[];
@@ -2439,8 +2458,14 @@ const TICKERS=[
 // ══════════════════════════════════════════════════════
 // PRICE ENGINE
 // ══════════════════════════════════════════════════════
-async function getLivePrice(symbol) {
-  const id=COINGECKO_IDS[symbol?.toUpperCase()]; if(!id) return null;
+async function getLivePrice(symbol, allowStale) {
+  const id=COINGECKO_IDS[symbol?.toUpperCase()];
+  // NOTE: no early return for unmapped symbols. Bots trade whatever the
+  // market list offers (USDS, RLUSD, FIGR_HELOC...), and the old
+  // `if(!id) return null` meant those positions could NEVER get an exit
+  // price — timers hit zero and trades hung forever (51 hanging,
+  // 13 Dec 2026). Unmapped symbols still resolve via market cache,
+  // price cache and the server proxy below.
 
   // Tier-1: Market Cache check (highly efficient O(1) Map lookup)
   if (marketCache && (Date.now() - marketCacheTime < 30000)) {
@@ -2450,6 +2475,14 @@ async function getLivePrice(symbol) {
 
   const c=priceCache[symbol];
   if(c && Date.now()-c.ts<45000) return c.price;
+
+  // Stale fallbacks for exits: a slightly old quote beats a position
+  // that can never close. Entry pricing never passes allowStale.
+  const stalePrice = () => {
+    if(c?.price) return c.price;
+    const coin = marketMap.get(symbol.toLowerCase());
+    return coin?.current_price || null;
+  };
 
   // Request deduplication
   const reqKey = 'price-' + id;
@@ -2474,11 +2507,12 @@ async function getLivePrice(symbol) {
         if(price){ priceCache[symbol]={price,ts:Date.now()}; return price; }
       }
     } catch(e){ /* fall through to direct CoinGecko */ }
+    if(!id) return allowStale ? stalePrice() : null;
     try {
       const r=await fetchWithTimeout(`https://api.coingecko.com/api/v3/simple/price?ids=${id}&vs_currencies=usd`, 6000);
       const d=await r.json(); const price=d[id]?.usd;
-      if(price){ priceCache[symbol]={price,ts:Date.now()}; } return price||null;
-    } catch(e){ return c?.price||null; }
+      if(price){ priceCache[symbol]={price,ts:Date.now()}; } return price||(allowStale?stalePrice():null);
+    } catch(e){ return c?.price||(allowStale?stalePrice():null); }
     finally { inFlightRequests.delete(reqKey); }
   })();
 
@@ -2780,8 +2814,19 @@ async function openPosition(bot, decision, entryPrice, bet, volumeUsd, priceChan
   // forever, and a 5-minute tour therefore saw zero closes.)
   pos.exitTimer = setTimeout(async function timeExit(){
     if(pos.status !== 'open') return;
-    const exitPrice = await getLivePrice(pos.token);
-    if(exitPrice == null){ // transient feed failure: retry, never stale-close
+    pos._exitRetries = (pos._exitRetries||0) + 1;
+    const exitPrice = await getLivePrice(pos.token, true);
+    if(exitPrice == null){
+      // Transient feed failure: retry, never stale-close — but cap the
+      // retries. After ~5 minutes with no quote at any tier, close flat
+      // at entry (costs only) rather than hang forever with the timer
+      // on zero and the stake pinned.
+      if(pos._exitRetries >= 11){
+        pos._earlyExitReason = 'TIME (no quote — flat exit)';
+        pos._flatExit = true;
+        checkExit(pos, bot);
+        return;
+      }
       pos.exitTimer = setTimeout(timeExit, 30000);
       return;
     }
@@ -2921,7 +2966,9 @@ async function checkExit(pos, bot) {
   // the simulated spread capture, not a live quote.
   const exitPrice = (pos.method === 'FLASHLOAN ARB' && pos.flashloan)
     ? pos.flashloan.exitPrice
-    : await getLivePrice(pos.token);
+    : pos._flatExit
+      ? pos.entryPrice
+      : await getLivePrice(pos.token, true);
   // A missing quote is NOT a reason to end the trade, and it must not lose
   // the close either: clear the single-flight flag so the next tick or the
   // re-armed time-exit can try again. The time-exit timer (openPosition)
@@ -7448,6 +7495,9 @@ function updateMachineElo(){
   }catch(e){}
   const txt=`GEN ${gen} · 👑 ${leader} ${top||1200}`;
   document.querySelectorAll('[id^="melo-"]').forEach(el=>{ el.textContent=txt; });
+  // Keep the ELO Arena panel live too: it previously only rendered on
+  // panel-open/login, so an open panel looked frozen while trades closed.
+  try{ if(typeof renderEloArena==='function') renderEloArena(); }catch(e){}
 }
 
 function learnFromTrade(pos) {

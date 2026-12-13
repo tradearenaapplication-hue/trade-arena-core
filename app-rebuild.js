@@ -334,40 +334,13 @@ class BalanceUpdater {
       this.balanceHistory.shift();
     }
 
-    // Determine color based on profit/loss
-    const color = this.getBalanceColor(displayBalance, startingBalance);
-
-    // Update balance display with smooth transition
-    balEl.style.transition = "color 0.2s ease, text-shadow 0.2s ease";
-    balEl.style.color = color;
-    balEl.textContent = "$" + displayBalance.toFixed(2);
-
-    // Add glow effect when unrealised P&L exists
-    if (unrealisedPnl !== 0) {
-      balEl.style.textShadow =
-        unrealisedPnl > 0
-          ? "0 0 10px rgba(57,255,20,0.5)"
-          : "0 0 10px rgba(255,45,120,0.5)";
-    } else {
-      balEl.style.textShadow = "none";
-    }
-
+    // NOTE: this updater must NOT write #ghBalance/#ghPnl. updateLiveBalance
+    // in index.html is the single writer for both (equity = cash + reserved
+    // stakes + unrealised, AUD-formatted). This class used to overwrite the
+    // headline with cash+unrealised in plain USD on its interval, so the
+    // EQUITY headline fell by the reserved amount while its own breakdown
+    // summed correctly (13 Dec 2026 re-test: $32.98 over A$76.48).
     this.lastDisplayBalance = displayBalance;
-
-    // Update P&L display
-    const pnlEl = document.getElementById("ghPnl");
-    if (pnlEl) {
-      const totalPnlValue = typeof totalPnl !== "undefined" ? totalPnl : 0;
-      const displayPnL = totalPnlValue + unrealisedPnl;
-      pnlEl.textContent =
-        (displayPnL >= 0 ? "+" : "") +
-        "$" +
-        displayPnL.toFixed(2) +
-        (unrealisedPnl !== 0 ? " (live)" : " today");
-      pnlEl.className = "gh-pnl " + (displayPnL >= 0 ? "pnl-pos" : "pnl-neg");
-      pnlEl.style.color = displayPnL >= 0 ? "var(--green)" : "var(--hot)";
-      pnlEl.style.transition = "color 0.2s ease";
-    }
   }
 
   updateTickerDisplay() {

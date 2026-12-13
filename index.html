@@ -3001,7 +3001,7 @@ function startLivePnlTicker(pos, bot) {
 }
 
 let _balanceUpdatePending = false;
-let _lastDisplayBal = -1, _lastDisplayPnl = -1, _lastUnrealised = -1, _lastReserved = -1;
+let _lastDisplayBal = -1, _lastDisplayPnl = -1, _lastUnrealised = -1, _lastReserved = -1, _lastFxRate = null;
 
 function updateLiveBalance(){
   if (_balanceUpdatePending) return;
@@ -3022,11 +3022,17 @@ function updateLiveBalance(){
     const displayBalance=balance+reserved+unrealised;
     const displayPnl=totalPnl+unrealised;
 
-    // Optimization: Skip DOM updates if values haven't changed
-    if (displayBalance === _lastDisplayBal && displayPnl === _lastDisplayPnl && unrealised === _lastUnrealised && reserved === _lastReserved) {
+    // Optimization: Skip DOM updates if values haven't changed.
+    // The FX rate is part of the check: the headline first paints in
+    // plain USD before the AUD rate loads, and without this the
+    // dirty-check kept that stale cash-only figure on screen while the
+    // breakdown below it repainted in AUD (13 Dec 2026 re-test).
+    const fxRate=(typeof Currency!=='undefined'&&Currency.rate)?Currency.rate():null;
+    if (displayBalance === _lastDisplayBal && displayPnl === _lastDisplayPnl && unrealised === _lastUnrealised && reserved === _lastReserved && fxRate === _lastFxRate) {
       _balanceUpdatePending = false;
       return;
     }
+    _lastFxRate = fxRate;
 
     const balEl=document.getElementById('ghBalance');
     const pnlEl=document.getElementById('ghPnl');
